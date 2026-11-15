@@ -1274,7 +1274,7 @@ class Main:
                     even_more_extra_posts.append(back_support_post)
                 if (self.deck_decking_orientation == "Length"):
                     # big daddy beam
-                    pass
+                    
                     left_beam=Box(
                         Point(front_support_post.top_left.x-self.frame_lumber_width, front_support_post.top_left.y),
                         Point(back_support_post.bottom_right.x-self.post_width, back_support_post.bottom_right.y-self.post_width)
@@ -1292,6 +1292,9 @@ class Main:
                     )
                     even_more_extra_posts.append(middle_support_post)
             else:
+                #
+                # Checks to see span between posts is greater than max span
+                #
                 last_post_x=0
                 for post in back_posts:
                     post_center_x = post.center.x
@@ -1304,6 +1307,7 @@ class Main:
                             Point((last_post_x + post_center_x) / 2 + (self.post_width/2), post.bottom_right.y),0,"post"
                         )
                         even_more_extra_posts.append(back_support_post)
+                        back_posts.append(back_support_post)
 
                     last_post_x = post_center_x
 
@@ -1314,18 +1318,123 @@ class Main:
 
                     if abs(last_post_x - post_center_x) > self.max_span:
                         # place post in middle
-                        print("Placing post in the middle "+str(last_post_x - post_center_x))
                         front_support_post = Post(
                             Point((last_post_x + post_center_x) / 2 - (self.post_width/2), post.top_left.y),
                             Point((last_post_x + post_center_x) / 2 + (self.post_width/2), post.bottom_right.y),0,"post"
                         )
                         even_more_extra_posts.append(front_support_post)
+                        front_posts.append(front_support_post)
 
                     last_post_x = post_center_x
 
+                front_posts.sort(key=lambda post: post.center.x)
+                back_posts.sort(key=lambda post: post.center.x)
+                left_posts.sort(key=lambda post: post.center.y, reverse=True)
+                right_posts.sort(key=lambda post: post.center.y, reverse=True)
+                
+                last_post_x=0
                 if (self.deck_decking_orientation == "Length"):
                     # BEAM
-                    pass
+                    # post needs to be picked, joists are long width, posts on length
+
+                    length_post=front_posts+back_posts
+
+                    midpoint = self.deck_length / 2
+                    closest_post = None
+                    smallest_distance = float('inf')  # Start with an infinitely large distance
+
+                    for post in length_post:
+                        distance = abs(post.center.x - midpoint)
+                        
+                        if distance < smallest_distance:
+                            smallest_distance = distance
+                            closest_post = post
+
+                    front_has_beam_post=False
+                    back_has_beam_post=False
+                    for post in front_posts:
+                        if post.center.x == closest_post.center.x:
+                            front_has_beam_post=True
+                            front_support_post = post
+                    for post in back_posts:
+                        if post.center.x == closest_post.center.x:
+                            back_has_beam_post=True
+                            back_support_post = post
+                    print("Front has beam post:", front_has_beam_post)
+                    print("Back has beam post:", back_has_beam_post)
+                    if not front_has_beam_post:
+                        print("Adding front support post")
+                        front_support_post = Post(
+                            Point(closest_post.top_left.x, front_posts[0].top_left.y),
+                            Point(closest_post.bottom_right.x, front_posts[0].bottom_right.y),0,"post"
+                        )
+                        even_more_extra_posts.append(front_support_post)
+                        front_posts.append(front_support_post)
+
+                    if not back_has_beam_post:
+                        print("Adding back support post")
+                        back_support_post = Post(
+                            Point(closest_post.top_left.x, back_posts[0].top_left.y),
+                            Point(closest_post.bottom_right.x, back_posts[0].bottom_right.y),0,"post"
+                        )
+                        even_more_extra_posts.append(back_support_post)
+                        back_posts.append(back_support_post)
+
+                     # big daddy beam
+                                        
+                    left_beam=Box(
+                                Point(front_support_post.top_left.x-self.frame_lumber_width, front_support_post.top_left.y),
+                                Point(back_support_post.bottom_right.x-self.post_width, back_support_post.bottom_right.y-self.post_width)
+                                                             )
+                    right_beam=Box(
+                                Point(front_support_post.top_left.x+self.frame_lumber_width+self.post_width, front_support_post.top_left.y),
+                                Point(back_support_post.bottom_right.x, back_support_post.bottom_right.y-self.post_width)
+                                                             )
+                    beam_boxes.append(left_beam)
+                    beam_boxes.append(right_beam)
+                                         
+                    middle_support_post = Post(
+                                Point(front_support_post.top_left.x, (front_support_post.top_left.y+back_support_post.bottom_right.y)/2-(self.post_width/2)),
+                                Point(front_support_post.top_left.x+self.post_width, (front_support_post.top_left.y+back_support_post.bottom_right.y)/2+(self.post_width/2)),0,"beam_post"
+                                                             )
+                    even_more_extra_posts.append(middle_support_post)                   
+        
+        if(self.deck_length > self.max_span):
+            # crap.
+            None
+
+        
+
+
+
+        # Stairs
+        
+        # posts audit, check heights -> where do hand rails need to be in what way
+
+        # is there a side/sides where there are no hand rails,
+        """
+        If is a side where there are no hand rails any posts in the middle will be cut at the frame height
+        All other posts related to the deck will be cut at the hand rail height, relitive to the frame
+
+        Posts that need angles cut on them will be ramp connections that are a perpendicular angle
+        Bottom stair posts will need to be cut at the slope of hand rails, top one will be flat
+        """
+        
+
+        # hand rails
+
+
+        # deckin
+
+
+
+
+
+                        
+
+                    
+
+
 
                 
                     
