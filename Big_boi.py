@@ -202,7 +202,7 @@ class Main:
         #
         # This is the post length
         #
-        max_post_height=self.post_height_above_frame+self.deck_height_to_door-self.frame_lumber_height-self.frame_lumber_height-self.frame_lumber_height
+        max_post_height=self.post_height_above_frame+self.deck_height_to_door-self.frame_lumber_height+.5 # idk its .5 off
         if (self.pavers_house == True):
             if ((self.cleatable_dist-self.paver_height) > self.min_cleat_length):
                 # ending is a paver
@@ -220,7 +220,7 @@ class Main:
             ending="block"
             post_height=max_post_height-(self.deckblock_height-self.deckblock_post_offset)
 
-        elif ((self.cleatable_dist-self.paver_height) < self.min_cleat_length):
+        elif ((self.cleatable_dist-self.paver_height) > self.min_cleat_length):
             # ending is a paver
             ending="paver"
             post_height=max_post_height-self.paver_height
@@ -481,7 +481,7 @@ class Main:
                             ),
                             post_height,
                             self.post_height_above_frame,
-                            "Ramp_Post1",
+                            "Ramp_Post2",
                             ending,
                         )
                         ramp_post2 = Post(
@@ -500,7 +500,7 @@ class Main:
                             ),
                             post_height,
                             self.post_height_above_frame,
-                            "Ramp_Post2",
+                            "Ramp_Post1",
                             ending,
                         )
 
@@ -869,7 +869,7 @@ class Main:
                                 ),
                                 post_height,
                                 self.post_height_above_frame,
-                                "Stair_Post1",
+                                "Stair_Post2",
                                 ending,
                             )
 
@@ -881,7 +881,7 @@ class Main:
                                 ),
                                 post_height,
                                 self.post_height_above_frame,
-                                "Stair_Post2",
+                                "Stair_Post1",
                                 ending,
                             )
 
@@ -1335,6 +1335,8 @@ class Main:
         left_posts.sort(key=lambda post: post.center.y, reverse=True)
         right_posts.sort(key=lambda post: post.center.y, reverse=True)
 
+        middle_support_post_height = self.deck_height_to_door-self.frame_lumber_height-self.paver_height-1# 1 inch for decking
+
         if(self.deck_width > self.max_span):
             # need support
             if (self.deck_width >= 192): # 16 ft check
@@ -1362,15 +1364,13 @@ class Main:
                 if (front_support_exists == False):
                     front_support_post = Post(
                         Point(self.max_span - (self.post_width/2),front_posts[0].top_left.y),
-                        Point(self.max_span + (self.post_width/2),front_posts[0].bottom_right.y),post_height,self.post_height_above_frame,"post"
-                        )
+                        Point(self.max_span + (self.post_width/2),front_posts[0].bottom_right.y),post_height,self.post_height_above_frame,"post",ending)
                     even_more_extra_posts.append(front_support_post)
 
                 if (back_support_exists == False):
                     back_support_post = Post(
                         Point(self.max_span - (self.post_width/2),back_posts[0].top_left.y),
-                        Point(self.max_span + (self.post_width/2),back_posts[0].bottom_right.y),post_height,self.post_height_above_frame,"post"
-                    )
+                        Point(self.max_span + (self.post_width/2),back_posts[0].bottom_right.y),post_height,self.post_height_above_frame,"post",ending)
                     even_more_extra_posts.append(back_support_post)
                 if (self.deck_decking_orientation == "Length"):
                     # big daddy beam
@@ -1388,7 +1388,7 @@ class Main:
 
                     middle_support_post = Post(
                         Point(front_support_post.top_left.x, (front_support_post.top_left.y+back_support_post.bottom_right.y)/2-(self.post_width/2)),
-                        Point(front_support_post.top_left.x+self.post_width, (front_support_post.top_left.y+back_support_post.bottom_right.y)/2+(self.post_width/2)),(self.deck_height_to_door-self.paver_height),-self.frame_lumber_height,"beam_post","Paver")
+                        Point(front_support_post.top_left.x+self.post_width, (front_support_post.top_left.y+back_support_post.bottom_right.y)/2+(self.post_width/2)),middle_support_post_height,-.25,"beam_post","Paver")
                     even_more_extra_posts.append(middle_support_post)
             else:
                 #
@@ -1403,7 +1403,7 @@ class Main:
                         # place post in middle
                         back_support_post = Post(
                             Point((last_post_x + post_center_x) / 2 - (self.post_width/2), post.top_left.y),
-                            Point((last_post_x + post_center_x) / 2 + (self.post_width/2), post.bottom_right.y),post_height,self.post_height_above_frame,"post"
+                            Point((last_post_x + post_center_x) / 2 + (self.post_width/2), post.bottom_right.y),post_height,self.post_height_above_frame,"post",ending
                         )
                         even_more_extra_posts.append(back_support_post)
                         back_posts.append(back_support_post)
@@ -1419,8 +1419,7 @@ class Main:
                         # place post in middle
                         front_support_post = Post(
                             Point((last_post_x + post_center_x) / 2 - (self.post_width/2), post.top_left.y),
-                            Point((last_post_x + post_center_x) / 2 + (self.post_width/2), post.bottom_right.y),post_height,self.post_height_above_frame,"post"
-                        )
+                            Point((last_post_x + post_center_x) / 2 + (self.post_width/2), post.bottom_right.y),post_height,self.post_height_above_frame,"post",ending)
                         even_more_extra_posts.append(front_support_post)
                         front_posts.append(front_support_post)
 
@@ -1490,10 +1489,10 @@ class Main:
 
                     front_support_post = Post(
                         Point((self.deck_width/2), front_posts[0].top_left.y),
-                            Point((self.deck_width/2)+self.post_width, front_posts[0].bottom_right.y),post_height,self.post_height_above_frame,"post")
+                            Point((self.deck_width/2)+self.post_width, front_posts[0].bottom_right.y),post_height,self.post_height_above_frame,"post",ending)
                     back_support_post = Post(
                                                 Point((self.deck_width/2), back_posts[0].top_left.y),
-                                                Point((self.deck_width/2)+self.post_width, back_posts[0].bottom_right.y),post_height,self.post_height_above_frame,"post"
+                                                Point((self.deck_width/2)+self.post_width, back_posts[0].bottom_right.y),post_height,self.post_height_above_frame,"post",ending
                                             )
                     even_more_extra_posts.append(front_support_post)
                     even_more_extra_posts.append(back_support_post)
@@ -1508,7 +1507,7 @@ class Main:
                                          
                     middle_support_post = Post(
                                 Point(front_support_post.top_left.x, (front_support_post.top_left.y+back_support_post.bottom_right.y)/2-(self.post_width/2)),
-                                Point(front_support_post.top_left.x+self.post_width, (front_support_post.top_left.y+back_support_post.bottom_right.y)/2+(self.post_width/2)),(self.deck_height_to_door-self.paver_height),-self.frame_lumber_height,"beam_post","Paver")
+                                Point(front_support_post.top_left.x+self.post_width, (front_support_post.top_left.y+back_support_post.bottom_right.y)/2+(self.post_width/2)),middle_support_post_height,-.25,"beam_post","Paver")
                     even_more_extra_posts.append(middle_support_post)                   
         
         if (self.deck_length > self.max_span):
@@ -1541,6 +1540,7 @@ class Main:
                         post_height,
                         self.post_height_above_frame,
                         "post",
+                        ending,
                     )
                     even_more_extra_posts.append(left_support_post)
 
@@ -1551,6 +1551,7 @@ class Main:
                         post_height,
                         self.post_height_above_frame,
                         "post",
+                        ending,
                     )
                     even_more_extra_posts.append(right_support_post)
 
@@ -1577,8 +1578,8 @@ class Main:
                     middle_support_post = Post(
                         Point(mid_x - (self.post_width / 2), left_support_post.top_left.y),
                         Point(mid_x + (self.post_width / 2), left_support_post.bottom_right.y),
-                        (self.deck_height_to_door - self.paver_height),
-                        -self.frame_lumber_height,
+                        middle_support_post_height,
+                        -.25,
                         "beam_post",
                         "Paver",
                     )
@@ -1596,7 +1597,7 @@ class Main:
                             Point(post.bottom_right.x, mid_y - (self.post_width / 2)),
                             post_height,
                             self.post_height_above_frame,
-                            "post",
+                            "post", ending
                         )
                         even_more_extra_posts.append(left_support_post)
                         left_posts.append(left_support_post)
@@ -1612,7 +1613,7 @@ class Main:
                             Point(post.bottom_right.x, mid_y - (self.post_width / 2)),
                             post_height,
                             self.post_height_above_frame,
-                            "post",
+                            "post", ending
                         )
                         even_more_extra_posts.append(right_support_post)
                         right_posts.append(right_support_post)
@@ -1630,14 +1631,14 @@ class Main:
                         Point(left_posts[0].bottom_right.x, mid_y - (self.post_width / 2)),
                         post_height,
                         self.post_height_above_frame,
-                        "post",
+                        "post", ending
                     )
                     right_support_post = Post(
                         Point(right_posts[0].top_left.x, mid_y + (self.post_width / 2)),
                         Point(right_posts[0].bottom_right.x, mid_y - (self.post_width / 2)),
                         post_height,
                         self.post_height_above_frame,
-                        "post",
+                        "post", ending
                     )
                     even_more_extra_posts.append(left_support_post)
                     even_more_extra_posts.append(right_support_post)
@@ -1665,8 +1666,8 @@ class Main:
                     middle_support_post = Post(
                         Point(mid_x - (self.post_width / 2), left_support_post.top_left.y),
                         Point(mid_x + (self.post_width / 2), left_support_post.bottom_right.y),
-                        (self.deck_height_to_door - self.paver_height),
-                        -self.frame_lumber_height,
+                        middle_support_post_height,
+                        -.25,
                         "beam_post",
                         "Paver",
                     )
@@ -1726,16 +1727,103 @@ class Main:
         left_posts.sort(key=lambda post: post.center.y, reverse=True)
         right_posts.sort(key=lambda post: post.center.y, reverse=True)
         
-        
-        for post in posts:
-            if (post.id == "beam_post"):
-                post.height=self.deck_height_to_door-self.frame_lumber_height
-                post.ending="paver"
 
+        # cleat
+        """
+                    back_frame=Box(Point(0, 0),Point(self.deck_width, -self.frame_lumber_width),self.frame_lumber_height,0,"Frame")
+            front_frame=Box(Point(0, -self.deck_length+self.frame_lumber_width),Point(self.deck_width, -self.deck_length),self.frame_lumber_height,0,"Frame")
+            # 3 inch short
+            left_frame=Box(Point(0, -self.frame_lumber_width),Point(self.frame_lumber_width, -self.deck_length+self.frame_lumber_width),self.frame_lumber_height,0,"Frame")
+            right_frame=Box(Point(self.deck_width-self.frame_lumber_width, -self.frame_lumber_width),Point(self.deck_width, -self.deck_length+self.frame_lumber_width),self.frame_lumber_height,0,"Frame")
+
+        """
+        cleats = []
+        for post in front_posts:
+            # back_frame
+            cleat_dist = post.height - self.post_height_above_frame
+            cleat_height = -self.frame_lumber_height - self.decking_lumber_height  # decking
+
+            if abs(back_frame.top_left.y - post.top_left.y) == 1.5:
+                top_y = back_frame.top_left.y
+                top_x = post.top_left.x
+
+                bottom_y = back_frame.top_left.y - self.frame_lumber_width
+                bottom_x = post.top_right.x
             else:
-                # check if ramp conenctions types
-                pass
+                top_y = post.bottom_left.y
+                top_x = post.bottom_left.x
 
+                bottom_y = top_y - self.frame_lumber_width
+                bottom_x = post.top_right.x
+
+            if top_x >= back_frame.top_left.x and bottom_x <= back_frame.top_right.x:
+                cleat = Box(Point(top_x, top_y), Point(bottom_x, bottom_y), cleat_dist, cleat_height, "Cleat")
+                cleats.append(cleat)
+        
+        for post in back_posts:
+            # front_frame
+            cleat_dist = post.height - self.post_height_above_frame
+            cleat_height = -self.frame_lumber_height - self.decking_lumber_height  # decking
+
+            top_x = post.bottom_left.x
+            bottom_x = post.bottom_right.x
+            print("aiiiiiiiiiiiiiiiiiiiii"+str(post.bottom_left.y - front_frame.bottom_left.y))
+            if abs(post.bottom_left.y - front_frame.bottom_left.y) == 5 or abs(post.bottom_left.y - front_frame.bottom_left.y) == 1.5:
+                bottom_y = front_frame.bottom_left.y + self.frame_lumber_width
+                top_y = bottom_y - self.frame_lumber_width
+            else:
+                bottom_y = post.top_left.y
+                top_y = bottom_y +self.frame_lumber_width
+
+            # Check overlap with front_frame along X instead of strict containment
+            overlaps_x = bottom_x >= front_frame.top_left.x and top_x <= front_frame.top_right.x
+            if True:  # temporary check: remove `or True` once X coordinates are confirmed
+                cleat = Box(Point(top_x, top_y), Point(bottom_x, bottom_y), cleat_dist, cleat_height, "Cleat")
+                cleats.append(cleat)
+
+        for post in right_posts:
+            # right_frame
+            cleat_dist = post.height - self.post_height_above_frame
+            cleat_height = -self.frame_lumber_height - self.decking_lumber_height  # decking
+
+            if abs(post.top_right.x - right_frame.top_right.x) == 1.5:
+                top_x = right_frame.top_right.x
+                top_y = post.top_right.y
+
+                bottom_x = top_x - self.frame_lumber_width
+                bottom_y = post.bottom_right.y
+            else:
+                top_x = post.top_right.x
+                top_y = post.top_right.y
+
+                bottom_x = top_x - self.frame_lumber_width
+                bottom_y = post.bottom_right.y
+
+            if bottom_y >= right_frame.bottom_left.y and top_y <= right_frame.top_left.y:
+                cleat = Box(Point(top_x, top_y), Point(bottom_x, bottom_y), cleat_dist, cleat_height, "Cleat")
+                cleats.append(cleat)
+
+        for post in left_posts:
+            # left_frame
+            cleat_dist = post.height - self.post_height_above_frame
+            cleat_height = -self.frame_lumber_height - self.decking_lumber_height  # decking
+
+            if abs(left_frame.top_left.x - post.top_left.x) == 1.5:
+                bottom_x = left_frame.top_left.x
+                top_y = post.top_left.y
+
+                top_x = bottom_x + self.frame_lumber_width
+                bottom_y = post.bottom_left.y
+            else:
+                bottom_x = post.top_right.x
+                top_y = post.top_left.y
+
+                top_x = post.top_right.x + self.frame_lumber_width
+                bottom_y = post.bottom_left.y
+
+            if bottom_y >= left_frame.bottom_left.y and top_y <= left_frame.top_left.y:
+                cleat = Box(Point(top_x, top_y), Point(bottom_x, bottom_y), cleat_dist, cleat_height, "Cleat")
+                cleats.append(cleat)
                 
                 
 
@@ -2101,14 +2189,54 @@ class Main:
                         )
                     )
 
+        # hand rail CRAZYYYYYYYYYYYYYYYYYYYYYY TIME
+        # parse
+        #self.no_handrail_side
+        for side in self.no_handrail_side:
+            if side == "Front":
+                front_hand_rails = []
+                for i, post in enumerate(front_posts):
+                    front_posts[i] = Post(
+                        Point(post.top_left.x, post.top_left.y),
+                        Point(post.bottom_right.x, post.bottom_right.y),
+                        post.height - self.post_height_above_frame+self.frame_lumber_height,
+                        5.5,
+                        "post_short",post.ending
+                    )
+            elif side == "Back":
+                back_hand_rails = []
+            elif side == "Left":
+                left_hand_rails = []
+            elif side == "Right":
+                right_hand_rails = []
+
+
+        
+
+
         # deckin
 
         # for deck in decking, create, last one
         print(front_hand_rails)
         print("LIIBBERTY")
 
-        posts.extend(even_more_extra_posts)
+
+
+        final_posts=[]
+        #final_posts.extend(even_more_extra_posts)
+        #final_posts.extend
+        for post in even_more_extra_posts:
+            if post.id == "beam_post":
+                final_posts.append(post)
+
+        #final_posts.extend(extra_post)
+        final_posts.extend(front_posts)
+        final_posts.extend(back_posts)
+        final_posts.extend(left_posts)
+        final_posts.extend(right_posts)
+
         frame.extend(beam_boxes)
+        frame.extend(cleats)
 
         frame.extend(back_hand_rails)
         frame.extend(front_hand_rails)
@@ -2116,9 +2244,7 @@ class Main:
         frame.extend(right_hand_rails)
                 
                     
-        # Beam
-
-        posts.extend(extra_post)
+        
 
         # changes to joist from posts
 
@@ -2127,7 +2253,7 @@ class Main:
         # compute all and compare changes
 
         frame.extend(joists)
-        frame.extend(posts)
+        frame.extend(final_posts)
         
         for i in range(len(frame)):
             print(frame[i])
@@ -2247,9 +2373,57 @@ class Main:
 
         
 
-    def make_set_paver():
-        None
+    def make_set_paver(self, post: Post):
 
+        scale = 25.4
+
+        # Dimensions in inches
+        width = 12.0
+        length = 12.0
+        height = 1.5
+        bevel = 0.125  # slight top edge chamfer
+
+        w_mm = width * scale
+        l_mm = length * scale
+        h_mm = height * scale
+
+        # 1. Create paver centered at (0, 0) on the XY plane
+        paver = Part.makeBox(
+            w_mm,
+            l_mm,
+            h_mm,
+            FreeCAD.Vector(-w_mm / 2.0, -l_mm / 2.0, 0.0),
+        )
+
+        # Slightly chamfer the 4 top edges to match a concrete paver
+        top_edges = [
+            e for e in paver.Edges
+            if all(abs(v.Z - h_mm) < 1e-6 for v in e.Vertexes)
+        ]
+        if top_edges:
+            paver = paver.makeChamfer(bevel * scale, top_edges)
+
+        # 2. Position paver directly under the bottom of the post
+        #    (matches make_block's Post Z math)
+        cx = post.center.x * scale
+        cy = post.center.y * scale
+        post_bottom_z = self.frame_lumber_height + (post.z * scale) - (post.height * scale)
+        paver_z = post_bottom_z - h_mm
+
+        paver.translate(FreeCAD.Vector(cx, cy, paver_z))
+
+        # 3. Add to the same FreeCAD group as the post
+        group_id = "test" if post.id is None else post.id
+        group = doc.getObject(group_id)
+        if group is None:
+            group = doc.addObject("App::DocumentObjectGroup", group_id)
+
+        obj = doc.addObject("Part::Feature", f"{group_id}_Paver")
+        obj.Shape = paver
+        group.addObject(obj)
+
+        doc.recompute()
+        return obj
             
 
 
@@ -2308,22 +2482,44 @@ class Main:
             z=-90
             
         if isinstance(box, Post):
-            block.translate(
-                FreeCAD.Vector(
-                   x_min,
-                    y_min,
-                    ((self.frame_lumber_height+z)-height)
+            if box.id == "post_short":
+                block.translate(
+                    FreeCAD.Vector(
+                        x_min,
+                        y_min,
+                        -(height-z)
                     )
-            )
+                )
+            else:
+                block.translate(
+                    FreeCAD.Vector(
+                    x_min,
+                        y_min,
+                        ((self.frame_lumber_height+z)-height)
+                        )
+                )
             if box.ending == "block":
                 self.make_set_deck_block(box)
+            elif box.ending == "paver" or box.ending == "Paver":
+                self.make_set_paver(box)
+            
         else:
-            block.translate(
-                FreeCAD.Vector(
-                    x_min,
-                    y_min,
-                    z
+            if box.id == "Cleat":
+                block.translate(
+                    FreeCAD.Vector(
+                        x_min,
+                        y_min,
+                        -height
+                    )
                 )
+            else:
+
+                block.translate(
+                    FreeCAD.Vector(
+                        x_min,
+                        y_min,
+                        z
+                    )
             )
 
         group = doc.getObject(id)
@@ -2386,8 +2582,8 @@ deck_test={"Length":"144",
 
 Ramp={
         "Description": "8ft,8ft,LAN,8ft",
-        "Ramp_connection_side": "Right",
-        "Ramp_connection_corner": "Right_Front",
+        "Ramp_connection_side": "Back",
+        "Ramp_connection_corner": "Back_Left",
         "Ramp_connection_offset": 20
     }
 
@@ -2407,20 +2603,77 @@ stairs = {
 }
 #stairs ={} ##############################
 
+stairs = {
+    "Stair_Front_Front_Left": {
+        "Stair_width": 36,
+        "Stair_connection_side": "Front",
+        "Stair_connection_corner": "Front_Left",
+        "Stair_connection_offset": 15,
+    },
+    "Stair_Front_Front_Right": {
+        "Stair_width": 36,
+        "Stair_connection_side": "Front",
+        "Stair_connection_corner": "Front_Right",
+        "Stair_connection_offset": 15,
+    },
+    "Stair_Back_Back_Left": {
+        "Stair_width": 36,
+        "Stair_connection_side": "Back",
+        "Stair_connection_corner": "Back_Left",
+        "Stair_connection_offset": 15
+    },
+    "Stair_Back_Back_Right": {
+        "Stair_width": 36,
+        "Stair_connection_side": "Back",
+        "Stair_connection_corner": "Back_Right",
+        "Stair_connection_offset": 15,
+    },
+    "Stair_Left_Front_Left": {
+        "Stair_width": 36,
+        "Stair_connection_side": "Left",
+        "Stair_connection_corner": "Left_Front",
+        "Stair_connection_offset": 15
+    },
+    "Stair_Left_Back_Left": {
+        "Stair_width": 36,
+        "Stair_connection_side": "Left",
+        "Stair_connection_corner": "Left_Back",
+        "Stair_connection_offset": 15,
+    },
+    "Stair_Right_Front_Right": {
+        "Stair_width": 36,
+        "Stair_connection_side": "Right",
+        "Stair_connection_corner": "Right_Front",
+        "Stair_connection_offset": 15
+    },
+    "Stair_Right_Back_Right": {
+        "Stair_width": 36,
+        "Stair_connection_side": "Right",
+        "Stair_connection_corner": "Right_Back",
+        "Stair_connection_offset": 15,
+    },
+}
 deck={"Length":"96",
       "Width": "144",
       "height_to_door": "32",
-      "pavers_house": True,
-      "No_handrail_side": "Left",
+      "pavers_house": False,
+      "No_handrail_side": ["Left"],
       "decking_orientation": "Length"
       }
 
 deck2={"Length":"192",
       "Width": "192",
-      "height_to_door": "48",
-      "pavers_house": False,
-     "No_handrail_side": "Left",
+      "height_to_door": "36",
+      "pavers_house":  False,
+     "No_handrail_side": ["Front"],
       "decking_orientation": "Width"
+      }
+deck3={"Length":"96",
+      "Width": "96",
+      "height_to_door": "13",
+      "pavers_house": False,
+      "No_handrail_side": ["Left"],
+      "decking_orientation": "Length"
       }
 
 deck_test_set=[]
@@ -2442,7 +2695,8 @@ for side, corners in valid_corners.items():
         print(f"Testing: {side=} {corner=}")
         Main(deck_test,Ramp)
 """
-main=Main(deck2,Ramp,stairs)
+
+main=Main(deck2,None,stairs)
 
 
 
