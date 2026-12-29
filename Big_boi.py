@@ -48,16 +48,31 @@ class Box:
         )
 
 @dataclass
+class Complex_Box(Box):
+    angle_front: float = 0
+    angle_back: float = 0
+    direction: str = "-y"
+
+@dataclass
 class Post(Box):
     ending: str = None  # "block", "paver", or "concrete"
 
+class Complex_post(Post):
+    angle_top: float = 0
+
 class Frame:
-    def __init__(self, top_left,length, side_connected, prev_frame, z=0.0, ramp_width=48):
-        self.top_left = top_left
+    def __init__(self, anchor,length, direction, angle, angle_number, ramp_width,starting_z):
+        self.anchor = anchor
+
+        self.anchor_x = anchor.x
+        self.anchor_y = anchor.y
+        self.starting_z = starting_z
+
         self.box_length = length
-        self.side_connected = side_connected
-        self.prev_frame = prev_frame
-        self.z = z
+        self.direction = direction
+        self.angle = angle
+        self.angle_number = angle_number
+        #self.z = z
         self.parts = []
 
         self.ramp_width = ramp_width
@@ -71,87 +86,121 @@ class Frame:
         }
         self.make_2x6_frame()
 
-    def move_point(self, along_distance, across_distance=0):
-        dx, dy = self.side_map[self.side_connected]
-        across_x = -dy
-        across_y = dx
-        return Point(
-            self.top_left.x + (dx * along_distance) + (across_x * across_distance),
-            self.top_left.y + (dy * along_distance) + (across_y * across_distance),
-        )
+    def _rotate_point_around_anchor(self, pt, direction):
+        dx = pt.x - self.anchor.x
+        dy = pt.y - self.anchor.y
 
-    def rotate_point(self, pt: Point, side_connected: str) -> Point:
-        if side_connected == "Right":
-            # Open toward +X (away from the posts on the right)
-            return Point(-pt.y, pt.x)
-        elif side_connected == "Left":
-            # Open toward -X
-            return Point(pt.y, -pt.x)
-        elif side_connected == "Back":
-            # Open toward -Y
-            return Point(pt.x, -pt.y)
-        elif side_connected == "Front":
-            # Open toward +Y
-            return Point(-pt.x, pt.y)
+        # Reference orientation is "-y" (0 deg).
+        # Step order matches directions = ["-y", "x", "+y", "-x"].
+        if direction == "-y":
+            rx, ry = dx, dy
+        elif direction in ("x", "+x"):
+            # 90° CCW relative to "-y"
+            rx, ry = -dy, dx
+        elif direction == "+y":
+            # 180° flip
+            rx, ry = -dx, -dy
+        elif direction == "-x":
+            # 90° CW relative to "-y"
+            rx, ry = dy, -dx
         else:
-            raise ValueError(f"Unknown side_connected: {side_connected}")
+            raise ValueError(f"Unsupported direction: {direction!r}")
 
-    def translate_point(self, pt: Point, anchor: Point, z_offset: float = 0.0) -> Point:
-        """Move a point from local space into global space."""
-        return Point(pt.x + anchor.x, pt.y + anchor.y)
+        return Point(self.anchor.x + rx, self.anchor.y + ry)
 
-    def box_to_global(self, local_box: Box, new_id: str | None = None) -> Box:
-        # 1. Rotate both corners around (0, 0)
-        r_tl = self.rotate_point(local_box.top_left, self.side_connected)
-        r_br = self.rotate_point(local_box.bottom_right, self.side_connected)
+    def _rotate_box_around_anchor(self, box, direction):
+        if direction == "-y":
+            return box
 
-        # 2. Translate both corners to the global anchor
-        g_tl = self.translate_point(r_tl, self.top_left, self.z)
-        g_br = self.translate_point(r_br, self.top_left, self.z)
+        corners = [
+            box.top_left,
+            box.top_right,
+            box.bottom_left,
+            box.bottom_right,
+        ]
+        rotated = [self._rotate_point_around_anchor(pt, direction) for pt in corners]
 
-        # 3. Normalize so top_left is (min_x, max_y) and bottom_right is (max_x, min_y)
-        return Box(
-            top_left=Point(min(g_tl.x, g_br.x), max(g_tl.y, g_br.y)),
-            bottom_right=Point(max(g_tl.x, g_br.x), min(g_tl.y, g_br.y)),
-            height=local_box.height,
-            z=self.z + local_box.z,
-            id=new_id if new_id is not None else local_box.id,
-        )
+        xs = [pt.x for pt in rotated]
+        ys = [pt.y for pt in rotated]
+
+        top_left = Point(min(xs), max(ys))
+        bottom_right = Point(max(xs), min(ys))
+
+        # Match your Box.__init__ signature (e.g. Box(top_left, bottom_right, height, z, id))
+        rotated_box = Complex_Box(top_left, bottom_right, box.height, box.z, box.id, box.angle_front, box.angle_back)
+        rotated_box.height = box.height
+        rotated_box.z = box.z
+        rotated_box.id = box.id
+        rotated_box.angle_front = box.angle_front
+        rotated_box.angle_back = box.angle_back
+        rotated_box.direction = direction
+        return rotated_box
 
     def make_2x6_frame(self):
-        # Build in simple local coords first
-        local_top_45 = Box(Point(self.frame_width, 0), Point(self.ramp_width-self.frame_width, -self.frame_width), 5.5, 0.0, "ramp_test")
-        local_bottom_45 = Box(Point(self.frame_width, -self.box_length+self.frame_width), Point(self.ramp_width-self.frame_width, -self.box_length), 5.5, 0.0, "ramp_test")
-        local_8ft_L = Box(Point(0, 0.0), Point(self.frame_width, -self.box_length), 5.5, 0.0, "ramp_test")
-        local_8ft_R = Box(Point(self.ramp_width-self.frame_width, 0.0), Point(self.ramp_width, -self.box_length), 5.5, 0.0, "ramp_test")
+        ax, ay = self.anchor.x, self.anchor.y
+        w = self.ramp_width
+        length = self.box_length
+        fw = self.frame_width
 
-        # Convert to a new global Box
-        global_top_45 = self.box_to_global(
-            local_top_45,
-            new_id=f"{local_top_45.id}_{self.side_connected}",
+        # Build corners in local (-y) space first
+        if self.direction == "-y":
+            self.box_top_left = Point(ax, ay)
+            self.box_top_right = Point(ax + w, ay)
+            self.box_bottom_left = Point(ax, ay - length)
+            self.box_bottom_right = Point(ax + w, ay - length)
+
+        if self.angle == "FA":
+            self.angle_front = self.angle_number
+            self.angle_back = 0
+        elif self.angle == "BA":
+            self.angle_front = 0
+            self.angle_back = self.angle_number
+        elif self.angle == "FABA":
+            self.angle_front = self.angle_number
+            self.angle_back = self.angle_number
+        else:
+            self.angle_front = 0
+            self.angle_back = 0
+        #print("Angle front:", self.angle_front, "Angle back:", self.angle_back, self.angle)
+        #input("Press Enter to continue...")
+        local_top_45 = Complex_Box(
+            Point(ax + fw, ay),
+            Point(ax + w - fw, ay - fw),
+            5.5, self.starting_z, "ramp_test", 0,0
         )
-        self.parts.append(global_top_45)
-        global_8ft_L = self.box_to_global(
-                    local_8ft_L,
-                    new_id=f"{local_8ft_L.id}_{self.side_connected}",
-                )
-        self.parts.append(global_8ft_L)
-        global_8ft_R = self.box_to_global(
-                    local_8ft_R,
-                    new_id=f"{local_8ft_R.id}_{self.side_connected}",
-                )
-        self.parts.append(global_8ft_R)
-        global_bottom_45 = self.box_to_global(
-                    local_bottom_45,
-                    new_id=f"{local_bottom_45.id}_{self.side_connected}",
-                )
-        self.parts.append(global_bottom_45)
+        local_bottom_45 = Complex_Box(
+            Point(ax + fw, ay - length + fw),
+            Point(ax + w - fw, ay - length),  
+            5.5, self.starting_z-self._drop_at_point(length), "ramp_test:bottom_45", 0,0
+        )
+        # complex boxes
+        local_8ft_L = Complex_Box(
+            Point(ax, ay),
+            Point(ax + fw, ay - length),
+            5.5, 0.0, "ramp_test", self.angle_front, self.angle_back
+        )
+        local_8ft_R = Complex_Box(
+            Point(ax + w - fw, ay),
+            Point(ax + w, ay - length),
+            5.5, 0.0, "ramp_test:8ft_R", self.angle_front, self.angle_back
+        )
+        local_mid_joist = Complex_Box(
+            Point(ax + w/2-fw/2, ay-fw),
+            Point(ax + w/2+fw/2, ay - length+(fw)),
+            5.5, 0.0, "ramp_test:mid_joist", self.angle_front, self.angle_back
+        )
 
-        #self.parts.append(local_top_45)
-        #self.parts.append(local_8ft_L)
-        #self.parts.append(local_8ft_R)
-        #self.parts.append(local_bottom_45)
+        parts = [local_top_45, local_8ft_L, local_8ft_R, local_bottom_45, local_mid_joist]
 
+        # Rotate each box around self.anchor for the other 3 directions
+        if self.direction != "-y":
+            parts = [self._rotate_box_around_anchor(box, self.direction) for box in parts]
+
+        self.parts.extend(parts)
+
+    def _drop_at_point(self, distance):
+        return distance * math.sin(math.radians(self.angle_number))
+    
     def get_parts(self):
         return self.parts
     
@@ -161,11 +210,9 @@ class Frame:
     def get_width(self):
         return self.ramp_width
 
-    def exit_anchor(self) -> Point:
-        """Return the global point at the far end of this frame along side_connected."""
-        local_exit = Point(0.0, -self.box_length)
-        r_exit = self.rotate_point(local_exit, self.side_connected)
-        return self.translate_point(r_exit, self.top_left, self.z)
+    def get_drop(self):
+        return self._drop_at_point(self.box_length)
+
         
 
     
@@ -2898,8 +2945,8 @@ class Main:
                 ramp_post1, ramp_post2 = ramp_post2, ramp_post1
 
             if (self.ramp_connection_side == "Right"):
-                anchor_x = ramp_post2.bottom_left.x
-                anchor_y = ramp_post2.bottom_left.y
+                anchor_x = ramp_post2.top_left.x
+                anchor_y = ramp_post2.top_left.y
             else: # left
                 anchor_x = ramp_post1.bottom_right.x
                 anchor_y = ramp_post1.bottom_right.y
@@ -2914,9 +2961,9 @@ class Main:
             if (self.ramp_connection_side == "Front"):
                 anchor_x = ramp_post2.top_left.x
                 anchor_y = ramp_post2.top_left.y
-            else:
-                anchor_x = ramp_post1.bottom_right.x
-                anchor_y = ramp_post1.bottom_right.y
+            else: # back
+                anchor_x = ramp_post2.bottom_right.x
+                anchor_y = ramp_post2.bottom_right.y
         
 
         pre_frame_cal={}
@@ -2974,87 +3021,134 @@ class Main:
 
             if key is not None:
                 prev_key = key
-        TURN_MAP = {
-    "Right":  {"TL": "Back",  "TR": "Front", "UTURNL": "Left",  "UTURNR": "Left"},
-    "Left":   {"TL": "Front", "TR": "Back",  "UTURNL": "Right", "UTURNR": "Right"},
-    "Back":   {"TL": "Left",  "TR": "Right", "UTURNL": "Front", "UTURNR": "Front"},
-    "Front":  {"TL": "Right", "TR": "Left",  "UTURNL": "Back",  "UTURNR": "Back"},
-        }
-        # How much to shift sideways (in "ramp_width" units) when leaving a turn box
-        # Tune +1 / -1 if a specific side_connected flips the other way
-        SIDE_SHIFT = {
-            "TL":     (0, 1),    # step along new dir, shift 1 width sideways
-            "TR":     (0, -1),
-            "UTURNL": (0, 1),    # parallel return lane
-            "UTURNR": (0, -1),
-        }
-        side_map = {
-                    "Right": (1, 0),    # +x
-                    "Left":  (-1, 0),   # -x
-                    "Back":  (0, 1),    # +y
-                    "Front": (0, -1),   # -y
-                }
-        
-        pending_shift_x = 0.0
-        pending_shift_y = 0.0
 
-        def next_side(current_side: str, label: str) -> tuple[str, float, float]:
-            shift_x = 0.0
-            shift_y = 0.0
-
-            for code in ("UTURNL", "UTURNR", "TL", "TR"):
-                if code in label:
-                    new_side = TURN_MAP[current_side][code]
-                    shift_along, shift_perp = SIDE_SHIFT[code]
-
-                    dx, dy = side_map[new_side]
-                    px, py = -dy, dx  # perpendicular to the NEW direction
-
-                    shift_x = (dx * shift_along + px * shift_perp) * 48
-                    shift_y = (dy * shift_along + py * shift_perp) * 48
-                    return new_side, shift_x, shift_y
-
-            return current_side, shift_x, shift_y
-
-        current_side = self.ramp_connection_side
         frames = []
 
-        # Pair each key in pre_frame_cal with its original description item
-        items = list(zip(self.ramp_description, pre_frame_cal.items()))
+        #turns = ["TL","TR","UTURNL","UTURNR"]
+        directions = ["-y", "x","+y","-x"]
+        direction_key=0
+        local_ramp_anchor_x = 0
+        local_ramp_anchor_y = 0
+        w = 48  # ramp_width
 
-        for i, (raw_obj, (key, info)) in enumerate(items):
-            length_box = info["size"]
+        tl_offsets = {
+            "-y": (-w, 0),
+            "x":  (0, 0),
+            "+y": (w, 0),
+            "-x": (-w, -w),
+        }
+        tr_offsets = {
+            "-y": (w, 0),
+            "x":  (0, -w),
+            "+y": (-w, 0),
+            "-x": (0, 0),
+        }
 
-            if i == 0:
-                top_left = Point(anchor_x, anchor_y)
+        w = 48  # ramp_width
+        z=0
+        for key, dicts in pre_frame_cal.items():
+            direct = directions[direction_key]
+            prefix = key.split("_", 1)[0]
+            size = dicts["size"]
+            angle = dicts["angle"]
+
+            frame = Frame(Point(local_ramp_anchor_x, local_ramp_anchor_y), size, direct, angle,self.ramp_slope,w,z)
+            frames.append(frame)
+
+            z-=frame.get_drop()
+
+            if prefix not in ("TL", "TR", "UTURNL", "UTURNR"):
+                if direct == "-y":
+                    local_ramp_anchor_y -= size
+                elif direct == "x":
+                    local_ramp_anchor_x += size
+                elif direct == "+y":
+                    local_ramp_anchor_y += size
+                elif direct == "-x":
+                    local_ramp_anchor_x -= size
+            elif prefix == "TL":
+                if direct == "-y":          # next: x  (anchor is bottom-left of next frame)
+                    local_ramp_anchor_x += w
+                    local_ramp_anchor_y -= size
+                elif direct == "x":         # next: +y (anchor is bottom-right of next frame)
+                    local_ramp_anchor_x += size
+                    local_ramp_anchor_y += w
+                elif direct == "+y":        # next: -x (anchor is top-right of next frame)
+                    local_ramp_anchor_x -= w
+                    local_ramp_anchor_y += size
+                elif direct == "-x":        # next: -y (anchor is top-left of next frame)
+                    local_ramp_anchor_x -= size
+                    local_ramp_anchor_y -= w
+                direction_key = (direction_key + 1) % 4
+            elif prefix == "TR":
+                direction_key = (direction_key - 1) % 4
+            elif prefix in ("UTURNL", "UTURNR"):
+                direction_key = (direction_key + 2) % 4
+
+
+        # anchor_x
+        # anchor_y
+        movin_dir = ""
+        if self.ramp_connection_side == "Right":
+            movin_dir = "x"
+        elif self.ramp_connection_side == "Left":
+            movin_dir = "-x"
+        elif self.ramp_connection_side == "Front":
+            movin_dir = "-y"   # Front is at y = -deck_length, so outward is -y
+        elif self.ramp_connection_side == "Back":
+            movin_dir = "+y"   # Back is at y = 0, so outward is +y
+
+        def transform_point(pt):
+            x, y = pt.x, pt.y
+            if movin_dir == "-y":
+                rx, ry = x, y
+            elif movin_dir in ("x", "+x"):
+                rx, ry = -y, x
+            elif movin_dir in ("y", "+y"):
+                rx, ry = -x, -y
+            elif movin_dir == "-x":
+                rx, ry = y, -x
             else:
-                prev_frame = frames[-1]
-                prev_side = prev_frame.side_connected
-                dx, dy = side_map[prev_side]
-                prev_len = prev_frame.get_length()
+                raise ValueError(f"Unsupported movin_dir: {movin_dir!r}")
+            return Point(anchor_x + rx, anchor_y + ry)
+        dir_order = ["-y", "x", "+y", "-x"]
+        rot_steps = {"-y": 0, "x": 1, "+x": 1, "+y": 2, "y": 2, "-x": 3}[movin_dir]
+        def transform_box(box):
+            corners = [
+                box.top_left,
+                box.top_right,
+                box.bottom_left,
+                box.bottom_right,
+            ]
+            pts = [transform_point(pt) for pt in corners]
+            xs = [pt.x for pt in pts]
+            ys = [pt.y for pt in pts]
+            new_dir = dir_order[(dir_order.index(box.direction) + rot_steps) % 4]
+            return Complex_Box(
+                Point(min(xs), max(ys)),
+                Point(max(xs), min(ys)),
+                box.height,
+                box.z,
+                box.id,
+                box.angle_front,
+                box.angle_back,
+                new_dir,  # <-- add this
+            )
 
-                anchor_x = prev_frame.top_left.x + (dx * prev_len) + pending_shift_x
-                anchor_y = prev_frame.top_left.y + (dy * prev_len) + pending_shift_y
-                top_left = Point(anchor_x, anchor_y)
-
-                # Reset shift after applying it once
-                pending_shift_x = 0.0
-                pending_shift_y = 0.0
-
-            # Build this frame using the direction going INTO it
-            frame_obj = Frame(top_left, length_box, current_side, "slope")
-            frames.append(frame_obj)
-
-            # Rotate direction for the NEXT frame and save any turn/U-turn shift
-            current_side, pending_shift_x, pending_shift_y = next_side(current_side, raw_obj)
-
-        
         for frame in frames:
-            self.ramp_final.extend(frame.get_parts())
+            self.ramp_final.extend(transform_box(part) for part in frame.get_parts())
 
 
         self.ramp_final.extend(ramp_posts)
+
+        for block in self.ramp_final:
+            print(block)
+            input("Press Enter to continue...")
+            self.make_block(block)
+
         self.draw_parts(self.ramp_final)
+
+        
 
         #top_left = Point(anchor_x, anchor_y)
         #first_frame = frame(top_left, self.ramp_connection_side, "slope")
@@ -3226,9 +3320,52 @@ class Main:
         doc.recompute()
         return obj
             
+    def _make_angled_box(self, width, depth, height, angle_front, angle_back, direction):
+        """Creates a box (in mm) with plumb/miter angles (in degrees) on the front and back ends."""
+        angle_back = -angle_back  # flip back bevel direction
 
+        dx_f = height * math.tan(math.radians(abs(angle_front)))
+        dx_b = height * math.tan(math.radians(abs(angle_back)))
+
+        # Build 2D side profile in (length, z) then extrude by thickness
+        is_y_axis = direction in ("-y", "+y")
+        length = depth if is_y_axis else width
+        thickness = width if is_y_axis else depth
+
+        # For "-y" and "-x", front is at the high coordinate (length) and back is at 0
+        if direction in ("-y", "-x"):
+            a_low, a_high = angle_back, angle_front
+            d_low, d_high = dx_b, dx_f
+        else:
+            a_low, a_high = angle_front, angle_back
+            d_low, d_high = dx_f, dx_b
+
+        low_bot  = d_low if a_low > 0 else 0.0
+        low_top  = 0.0   if a_low > 0 else d_low
+        high_bot = length - d_high if a_high > 0 else length
+        high_top = length          if a_high > 0 else length - d_high
+
+        if is_y_axis:
+            pts = [
+                App.Vector(0, low_bot, 0),
+                App.Vector(0, high_bot, 0),
+                App.Vector(0, high_top, height),
+                App.Vector(0, low_top, height),
+            ]
+            face = Part.Face(Part.makePolygon(pts + [pts[0]]))
+            return face.extrude(App.Vector(thickness, 0, 0))
+        else:
+            pts = [
+                App.Vector(low_bot, 0, 0),
+                App.Vector(high_bot, 0, 0),
+                App.Vector(high_top, 0, height),
+                App.Vector(low_top, 0, height),
+            ]
+            face = Part.Face(Part.makePolygon(pts + [pts[0]]))
+            return face.extrude(App.Vector(0, thickness, 0))
 
     def make_block(self, box, is_deck_board=False):
+
         
         self.design_mat_list_add(box)
         x_min = min(box.top_left.x, box.bottom_right.x)
@@ -3274,11 +3411,17 @@ class Main:
         z *= scale
 
         
-        block = Part.makeBox(
-            width,
-            depth,
-            height
-        )
+        if isinstance(box, Complex_Box) and (box.angle_front or box.angle_back):
+            block = self._make_angled_box(
+                width,
+                depth,
+                height,
+                box.angle_front,
+                box.angle_back,
+                box.direction,
+            )
+        else:
+            block = Part.makeBox(width, depth, height)
         print(x_min,y_min,z)
         if (not isinstance(z, (int, float))):
             z=-90
@@ -3304,7 +3447,7 @@ class Main:
                 self.make_set_deck_block(box)
             elif box.ending == "paver" or box.ending == "Paver":
                 self.make_set_paver(box)
-            
+        
         else:
             if box.id == "Cleat":
                 block.translate(
@@ -3322,7 +3465,26 @@ class Main:
                         y_min,
                         z
                     )
-            )
+                )
+                if isinstance(box, Complex_Box) and (box.angle_front or box.angle_back):
+                    slope = box.angle_front or box.angle_back
+                    top_z = z + height
+
+                    if box.direction in ("x", "+x"):
+                        pivot = App.Vector(x_min, y_min, top_z)
+                        axis = App.Vector(0, 1, 0)
+                    elif box.direction == "-x":
+                        pivot = App.Vector(x_min + width, y_min, top_z)
+                        axis = App.Vector(0, -1, 0)
+                    elif box.direction in ("y", "+y"):
+                        pivot = App.Vector(x_min, y_min, top_z)
+                        axis = App.Vector(-1, 0, 0)
+                    elif box.direction == "-y":
+                        pivot = App.Vector(x_min, y_min + depth, top_z)
+                        axis = App.Vector(1, 0, 0)
+
+                    block.rotate(pivot, axis, slope)
+                
 
         group = doc.getObject(id)
 
@@ -3382,12 +3544,30 @@ deck_test={"Length":"144",
       "decking_orientation": "Length"
       }
 
+big_ramp = {
+    "Description": [
+    "8ft", "TL",    # -y -> x
+    "8ft", "TL",    # x  -> +y
+    "8ft", "TL",    # +y -> -x
+    "16ft", "TL",   # -x -> -y
+    "8ft", "LAN",   # straight landing
+    "8ft", "TR",    # -y -> -x
+    "12ft", "TR",   # -x -> +y
+    "8ft", "TR",    # +y -> x
+    "4ft", "TR",    # x  -> -y
+    "4ft"
+    ],
+    "Slope": 5,
+    "Ramp_connection_side": "Right",
+    "Ramp_connection_corner": "Right_Front",
+    "Ramp_connection_offset": 30
+}
 Ramp={
-        "Description": ["8ft","TR","16ft","TL","8ft"],
+        "Description": ["8ft","TL","12ft","TL","8ft","TR","8ft"],
         "Slope": 5,
-        "Ramp_connection_side": "Right",
-        "Ramp_connection_corner": "Right_Front",
-        "Ramp_connection_offset": 30
+        "Ramp_connection_side": "Front",
+        "Ramp_connection_corner": "Front_Left",
+        "Ramp_connection_offset": 15
     }
 
 stairs = {
@@ -3404,7 +3584,7 @@ stairs = {
             "Stair_connection_offset": 0
         },
 }
-#stairs ={} ##############################
+stairs ={} ##############################
 """
 stairs = {
     "Stair_Front_Front_Left": {
