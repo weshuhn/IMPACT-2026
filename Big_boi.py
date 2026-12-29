@@ -1,5 +1,7 @@
 from dataclasses import dataclass
+from dataclasses import replace
 from datetime import datetime
+from itertools import combinations
 import matplotlib.pyplot as plt
 import math
 import os
@@ -49,7 +51,126 @@ class Box:
 class Post(Box):
     ending: str = None  # "block", "paver", or "concrete"
 
+class Frame:
+    def __init__(self, top_left,length, side_connected, prev_frame, z=0.0, ramp_width=48):
+        self.top_left = top_left
+        self.box_length = length
+        self.side_connected = side_connected
+        self.prev_frame = prev_frame
+        self.z = z
+        self.parts = []
 
+        self.ramp_width = ramp_width
+        self.frame_width = 1.5
+
+        self.side_map = {
+            "Right": (1, 0),    # +x
+            "Left":  (-1, 0),   # -x
+            "Back":  (0, 1),    # +y
+            "Front": (0, -1),   # -y
+        }
+        self.make_2x6_frame()
+
+    def move_point(self, along_distance, across_distance=0):
+        dx, dy = self.side_map[self.side_connected]
+        across_x = -dy
+        across_y = dx
+        return Point(
+            self.top_left.x + (dx * along_distance) + (across_x * across_distance),
+            self.top_left.y + (dy * along_distance) + (across_y * across_distance),
+        )
+
+    def rotate_point(self, pt: Point, side_connected: str) -> Point:
+        if side_connected == "Right":
+            # Open toward +X (away from the posts on the right)
+            return Point(-pt.y, pt.x)
+        elif side_connected == "Left":
+            # Open toward -X
+            return Point(pt.y, -pt.x)
+        elif side_connected == "Back":
+            # Open toward -Y
+            return Point(pt.x, -pt.y)
+        elif side_connected == "Front":
+            # Open toward +Y
+            return Point(-pt.x, pt.y)
+        else:
+            raise ValueError(f"Unknown side_connected: {side_connected}")
+
+    def translate_point(self, pt: Point, anchor: Point, z_offset: float = 0.0) -> Point:
+        """Move a point from local space into global space."""
+        return Point(pt.x + anchor.x, pt.y + anchor.y)
+
+    def box_to_global(self, local_box: Box, new_id: str | None = None) -> Box:
+        # 1. Rotate both corners around (0, 0)
+        r_tl = self.rotate_point(local_box.top_left, self.side_connected)
+        r_br = self.rotate_point(local_box.bottom_right, self.side_connected)
+
+        # 2. Translate both corners to the global anchor
+        g_tl = self.translate_point(r_tl, self.top_left, self.z)
+        g_br = self.translate_point(r_br, self.top_left, self.z)
+
+        # 3. Normalize so top_left is (min_x, max_y) and bottom_right is (max_x, min_y)
+        return Box(
+            top_left=Point(min(g_tl.x, g_br.x), max(g_tl.y, g_br.y)),
+            bottom_right=Point(max(g_tl.x, g_br.x), min(g_tl.y, g_br.y)),
+            height=local_box.height,
+            z=self.z + local_box.z,
+            id=new_id if new_id is not None else local_box.id,
+        )
+
+    def make_2x6_frame(self):
+        # Build in simple local coords first
+        local_top_45 = Box(Point(self.frame_width, 0), Point(self.ramp_width-self.frame_width, -self.frame_width), 5.5, 0.0, "ramp_test")
+        local_bottom_45 = Box(Point(self.frame_width, -self.box_length+self.frame_width), Point(self.ramp_width-self.frame_width, -self.box_length), 5.5, 0.0, "ramp_test")
+        local_8ft_L = Box(Point(0, 0.0), Point(self.frame_width, -self.box_length), 5.5, 0.0, "ramp_test")
+        local_8ft_R = Box(Point(self.ramp_width-self.frame_width, 0.0), Point(self.ramp_width, -self.box_length), 5.5, 0.0, "ramp_test")
+
+        # Convert to a new global Box
+        global_top_45 = self.box_to_global(
+            local_top_45,
+            new_id=f"{local_top_45.id}_{self.side_connected}",
+        )
+        self.parts.append(global_top_45)
+        global_8ft_L = self.box_to_global(
+                    local_8ft_L,
+                    new_id=f"{local_8ft_L.id}_{self.side_connected}",
+                )
+        self.parts.append(global_8ft_L)
+        global_8ft_R = self.box_to_global(
+                    local_8ft_R,
+                    new_id=f"{local_8ft_R.id}_{self.side_connected}",
+                )
+        self.parts.append(global_8ft_R)
+        global_bottom_45 = self.box_to_global(
+                    local_bottom_45,
+                    new_id=f"{local_bottom_45.id}_{self.side_connected}",
+                )
+        self.parts.append(global_bottom_45)
+
+        #self.parts.append(local_top_45)
+        #self.parts.append(local_8ft_L)
+        #self.parts.append(local_8ft_R)
+        #self.parts.append(local_bottom_45)
+
+    def get_parts(self):
+        return self.parts
+    
+    def get_length(self):
+        return self.box_length
+
+    def get_width(self):
+        return self.ramp_width
+
+    def exit_anchor(self) -> Point:
+        """Return the global point at the far end of this frame along side_connected."""
+        local_exit = Point(0.0, -self.box_length)
+        r_exit = self.rotate_point(local_exit, self.side_connected)
+        return self.translate_point(r_exit, self.top_left, self.z)
+        
+
+    
+
+    
 #print(obj.top_left.x)  # 0
 #print(deck.top_right.y)    # 96
 
@@ -59,9 +180,11 @@ class Main:
         self.deck_config=deck
         self.ramp_config=ramp
         self.stairs_config_list=stairs
-
+        self.design_mat_list = {}
         if (ramp != None):
             self.deck_ramp=True
+            self.ramp_description= ramp["Description"]
+            self.ramp_slope= ramp["Slope"]
             self.ramp_connection_side = ramp["Ramp_connection_side"]
             self.ramp_connection_corner = ramp["Ramp_connection_corner"]  
             self.ramp_connection_offset = ramp["Ramp_connection_offset"]
@@ -106,36 +229,185 @@ class Main:
 
         self.concrete_depth=12
 
-        self.ramp_width=48
+        self.ramp_width=51.5
 
         self.max_span=96
+
+        # holders
+        self.frame=[]
+        self.joist=[]
+        self.extra_post=[]
+        self.posts=[]
+        self.beam_boxes=[]
+        self.cleats=[]
+        self.final_posts=[]
+        self.deck_final=[]
+        self.rails=[]
+
+        # ramp holder
+        self.ramp_final=[]
+
+        # Mat total
+        self.total_cleat_dist=0
 
 
         if self.deck_config != None:
             self.design_deck(self.deck_config,self.ramp_config,self.stairs_config_list)
+        
+    
 
-    def design_mat_list_add(self,box):
+    def design_mat_list_add(self, box):
+        def _near(value: float, target: float, tol: float = 1e-2) -> bool:
+            return math.isclose(value, target, abs_tol=tol)
 
-        box_length=box.top_left.x-box.bottom_left.x
-        box_width=box.top_left.y-box.bottom_left.y
+        box_length = abs(box.bottom_right.x - box.top_left.x)
+        box_width = abs(box.bottom_right.y - box.top_left.y)
+        box_height = box.height
 
-        lookup={
-            "2x4": {"Width": 1.5,"Height":3.5,"Lengths":["8ft","10ft","12ft","16ft"]},
-            "2x6": {"Width": 1.5,"Height":5.5,"Lengths":["8ft","10ft","12ft","16ft"]},
-            "2x8": {"Width": 1.5,"Height":7.5,"Lengths":["8ft","10ft","12ft","16ft"]},
-            "2x10": {"Width": 1.5,"Height":9.5,"Lengths":["8ft","10ft","12ft","16ft"]},
-            "2x12": {"Width": 1.5,"Height":11.5,"Lengths":["8ft","10ft","12ft","16ft"]},
-            "4x4": {"Width": 3.5,"Height":3.5,"Lengths":["8ft","10ft","12ft","16ft"]}
-        }
+        # Cross-section = two smallest dimensions; cut_length = longest dimension
+        axes = sorted([box_length, box_width, box_height])
+        w, h, cut_length = axes[0], axes[1], axes[2]
 
-        for lumber_type, dimensions in lookup.items():
-            if box_length >= dimensions["Lengths"][0] and box_width >= dimensions["Width"]:
-                self.design_mat_list.append({
-                    "Type": lumber_type,
-                    "Width": dimensions["Width"],
-                    "Height": dimensions["Height"],
-                    "Length": dimensions["Lengths"][0]
-                })
+        lumber_type = "unknown"
+        if _near(w, 1.5):
+            if _near(h, 3.5):
+                lumber_type = "2x4"
+            elif _near(h, 5.5):
+                lumber_type = "2x6"
+            elif _near(h, 7.5):
+                lumber_type = "2x8"
+            elif _near(h, 9.5):
+                lumber_type = "2x10"
+            elif _near(h, 11.5):
+                lumber_type = "2x12"
+        elif _near(w, 3.5) and _near(h, 3.5):
+            lumber_type = "4x4"
+        elif _near(w, 0.75) and _near(h, 5.5):
+            lumber_type = "1x6"
+        else:
+            print(
+                f"Unknown dimensions: x={box_length}, y={box_width}, z={box_height}"
+            )
+
+        print("Lumber type:", lumber_type, cut_length, w, h)
+
+        def board_finder(lumber_type, cut_length):
+            if lumber_type == "2x4":
+                if cut_length <= 96:
+                    return "2x4x8"
+                if cut_length <= 120:
+                    return "2x4x10"
+                if cut_length <= 144:
+                    return "2x4x12"
+                if cut_length <= 192:
+                    return "2x4x16"
+                else:
+                    return "Major Error, or board to long..."
+            if lumber_type == "2x6":
+                if cut_length <= 96:
+                    return "2x6x8"
+                if cut_length <= 120:
+                    return "2x6x10"
+                if cut_length <= 144:
+                    return "2x6x12"
+                if cut_length <= 192:
+                    return "2x6x16"
+                else:
+                    return "Major Error, or board to long..."
+            if lumber_type == "2x8":
+                if cut_length <= 96:
+                    return "2x8x8"
+                if cut_length <= 120:
+                    return "2x8x10"
+                if cut_length <= 144:
+                    return "2x8x12"
+                if cut_length <= 192:
+                    return "2x8x16"
+                else:
+                    return "Major Error, or board to long..."
+            if lumber_type == "2x10":
+                if cut_length <= 96:
+                    return "2x10x8"
+                if cut_length <= 120:
+                    return "2x10x10"
+                if cut_length <= 144:
+                    return "2x10x12"
+                if cut_length <= 192:
+                    return "2x10x16"
+                else:
+                    return "Major Error, or board to long..."
+            if lumber_type == "2x12":
+                if cut_length <= 96:
+                    return "2x12x8"
+                if cut_length <= 120:
+                    return "2x12x10"
+                if cut_length <= 144:
+                    return "2x12x12"
+                if cut_length <= 192:
+                    return "2x12x16"
+                else:
+                    return "Major Error, or board to long..."
+            if lumber_type == "4x4":
+                if cut_length <= 96:
+                    return "4x4x8"
+                if cut_length <= 120:
+                    return "4x4x10"
+                if cut_length <= 144:
+                    return "4x4x12"
+                if cut_length <= 192:
+                    return "4x4x16"
+                else:
+                    return "Major Error, or board to long..."
+
+        cat="unknown"
+        
+        if box in self.frame:
+            cat="frame"
+        elif box in self.joist:
+            cat="joist"
+        elif box in self.extra_post:
+            cat="extra_post"
+        elif box in self.posts:
+            cat="post"
+        elif box in self.beam_boxes:
+            cat="beam"
+        elif box in self.cleats:
+            cat="cleat"
+        print("Category:", cat)
+
+        picked_board=None
+        if cat != "cleat":
+            picked_board=board_finder(lumber_type, cut_length)
+        else:
+            self.total_cleat_dist += cut_length
+
+        if picked_board is not None:
+            if cat not in self.design_mat_list:
+                self.design_mat_list[cat] = []
+
+            found = False
+            for entry in self.design_mat_list[cat]:
+                if entry[0] == picked_board:
+                    entry[1] += 1
+                    found = True
+                    break
+
+            if not found:
+                self.design_mat_list[cat].append([picked_board, 1])
+
+        for section, board_list in self.design_mat_list.items():
+            for board, count in board_list:
+                print(f"Section: {section}, Board: {board}, Count: {count}")
+
+
+
+        
+
+        
+        
+
+        
+        
 
 
 
@@ -164,21 +436,21 @@ class Main:
             left_frame=Box(Point(0, -self.frame_lumber_width),Point(self.frame_lumber_width, -self.deck_length+self.frame_lumber_width),self.frame_lumber_height,0,"Frame")
             right_frame=Box(Point(self.deck_width-self.frame_lumber_width, -self.frame_lumber_width),Point(self.deck_width, -self.deck_length+self.frame_lumber_width),self.frame_lumber_height,0,"Frame")
 
-        frame=[left_frame,right_frame,back_frame,front_frame]
+        self.frame=[left_frame,right_frame,back_frame,front_frame]
 
-        #frame=[] #########################################################################################################################
+        #self.frame=[] #########################################################################################################################
         
         #
         # joists
         #
-        joists = []
+        self.joist = []
         if self.deck_decking_orientation == "Width":
             interior_width = self.deck_width - (2 * self.frame_lumber_width)
             num_spaces = math.ceil(interior_width / self.max_joist_spacing)
             spacing = interior_width / num_spaces
             for i in range(1, num_spaces):
                 x = self.frame_lumber_width + (i * spacing)
-                joists.append(Box(Point(x - self.frame_lumber_width/2, -self.frame_lumber_width),Point(x + self.frame_lumber_width/2,-self.deck_length+self.frame_lumber_width),self.frame_lumber_height,0,"Joist"))
+                self.joist.append(Box(Point(x - self.frame_lumber_width/2, -self.frame_lumber_width),Point(x + self.frame_lumber_width/2,-self.deck_length+self.frame_lumber_width),self.frame_lumber_height,0,"Joist"))
         else:
             interior_length = self.deck_length - (2 * self.frame_lumber_width)
             num_spaces = math.ceil(
@@ -187,9 +459,9 @@ class Main:
             spacing = interior_length / num_spaces
             for i in range(1, num_spaces):
                 y = -(self.frame_lumber_width +(i * spacing))
-                joists.append(Box(Point(self.frame_lumber_width, y - self.frame_lumber_width/2),Point(self.deck_width-self.frame_lumber_width,y + self.frame_lumber_width/2),self.frame_lumber_height,0,"Joist"))
+                self.joist.append(Box(Point(self.frame_lumber_width, y - self.frame_lumber_width/2),Point(self.deck_width-self.frame_lumber_width,y + self.frame_lumber_width/2),self.frame_lumber_height,0,"Joist"))
 
-        #joists = [] #########################################################################################################################
+        #self.joist = [] #########################################################################################################################
 
         #
         #  Post
@@ -236,7 +508,7 @@ class Main:
             top_right_post=Post(Point(self.deck_width-self.frame_lumber_width-self.post_width, -self.frame_lumber_width),Point(self.deck_width-self.frame_lumber_width, -self.frame_lumber_width-self.post_width),post_height,self.post_height_above_frame,"Post",ending)
             
         # If Ramp
-        extra_post=[]   
+        self.extra_post=[]
 
         if self.deck_ramp:
             if self.ramp_connection_side == "Back":
@@ -294,7 +566,7 @@ class Main:
                             ending,
                         )
 
-                    extra_post.append(ramp_post1)
+                    self.extra_post.append(ramp_post1)
 
                 else:
                     if self.ramp_connection_corner == "Back_Left":
@@ -362,7 +634,7 @@ class Main:
                             ending,
                         )
 
-                    extra_post.extend((ramp_post1, ramp_post2))
+                    self.extra_post.extend((ramp_post1, ramp_post2))
 
 
             elif self.ramp_connection_side == "Front":
@@ -433,7 +705,7 @@ class Main:
                             ending,
                         )
 
-                    extra_post.append(ramp_post1)
+                    self.extra_post.append(ramp_post1)
 
                 else:
                     if self.ramp_connection_corner == "Front_Left":
@@ -504,7 +776,7 @@ class Main:
                             ending,
                         )
 
-                    extra_post.extend((ramp_post1, ramp_post2))
+                    self.extra_post.extend((ramp_post1, ramp_post2))
 
 
             elif self.ramp_connection_side == "Left":
@@ -573,7 +845,7 @@ class Main:
                             ending,
                         )
 
-                    extra_post.append(ramp_post1)
+                    self.extra_post.append(ramp_post1)
 
                 else:
                     if self.ramp_connection_corner == "Left_Back":
@@ -621,7 +893,7 @@ class Main:
                             ending,
                         )
 
-                    extra_post.extend((ramp_post1, ramp_post2))
+                    self.extra_post.extend((ramp_post1, ramp_post2))
 
 
             elif self.ramp_connection_side == "Right":
@@ -690,7 +962,7 @@ class Main:
                             ending,
                         )
 
-                    extra_post.append(ramp_post1)
+                    self.extra_post.append(ramp_post1)
 
                 else:
                     if self.ramp_connection_corner == "Right_Back":
@@ -700,7 +972,7 @@ class Main:
 
                         ramp_post1 = Post(
                             Point(right_x, first_y),
-                            Point(right_outer_x, first_y - self.post_width),
+                            Point(right_outer_x, first_y + self.post_width),
                             post_height,
                             self.post_height_above_frame,
                             "Ramp_post1",
@@ -708,7 +980,7 @@ class Main:
                         )
                         ramp_post2 = Post(
                             Point(right_x, second_y),
-                            Point(right_outer_x, second_y - self.post_width),
+                            Point(right_outer_x, second_y + self.post_width),
                             post_height,
                             self.post_height_above_frame,
                             "Ramp_Post2",
@@ -738,7 +1010,7 @@ class Main:
                             ending,
                         )
 
-                    extra_post.extend((ramp_post1, ramp_post2))
+                    self.extra_post.extend((ramp_post1, ramp_post2))
 
             else:
                 print("Error: Ramp connection side not recognized")
@@ -746,7 +1018,7 @@ class Main:
         
 
 
-        posts=[top_left_post,top_right_post,bottom_left_post,bottom_right_post]
+        self.posts=[top_left_post,top_right_post,bottom_left_post,bottom_right_post]
         
         # Stairs posts
         # Stairs posts
@@ -1298,23 +1570,22 @@ class Main:
                         stair_connection_side,
                     )
 
-            extra_post.extend(stair_posts)
+            self.extra_post.extend(stair_posts)
 
 
         # 12 or 16ft supports or BEAM
         beam_support_pairs = []
 
 
-        posts.extend(extra_post)
+        self.posts.extend(self.extra_post)
 
         even_more_extra_posts = []
-        beam_boxes=[]
 
         left_posts=[]
         right_posts=[]
         back_posts=[]
         front_posts=[]
-        for post in posts:
+        for post in self.posts:
             post_center_x = post.center.x
             post_center_y = post.center.y
 
@@ -1383,8 +1654,8 @@ class Main:
                         Point(front_support_post.top_left.x+self.frame_lumber_width+self.post_width, front_support_post.top_left.y),
                         Point(back_support_post.bottom_right.x, back_support_post.bottom_right.y),self.frame_lumber_height,-self.frame_lumber_height,"beam"
                     )
-                    beam_boxes.append(left_beam)
-                    beam_boxes.append(right_beam)
+                    self.beam_boxes.append(left_beam)
+                    self.beam_boxes.append(right_beam)
 
                     middle_support_post = Post(
                         Point(front_support_post.top_left.x, (front_support_post.top_left.y+back_support_post.bottom_right.y)/2-(self.post_width/2)),
@@ -1502,8 +1773,8 @@ class Main:
                     left_beam=Box(Point(front_support_post.top_left.x-self.frame_lumber_width, front_support_post.top_left.y),Point(back_support_post.bottom_right.x-self.post_width, back_support_post.bottom_right.y),self.frame_lumber_height,-self.frame_lumber_height,"beam")
                     right_beam=Box(Point(front_support_post.top_left.x+self.frame_lumber_width+self.post_width, front_support_post.top_left.y),Point(back_support_post.bottom_right.x, back_support_post.bottom_right.y),self.frame_lumber_height,-self.frame_lumber_height,"beam")
 
-                    beam_boxes.append(left_beam)
-                    beam_boxes.append(right_beam)
+                    self.beam_boxes.append(left_beam)
+                    self.beam_boxes.append(right_beam)
                                          
                     middle_support_post = Post(
                                 Point(front_support_post.top_left.x, (front_support_post.top_left.y+back_support_post.bottom_right.y)/2-(self.post_width/2)),
@@ -1571,8 +1842,8 @@ class Main:
                         -self.frame_lumber_height,
                         "beam",
                     )
-                    beam_boxes.append(top_beam)
-                    beam_boxes.append(bottom_beam)
+                    self.beam_boxes.append(top_beam)
+                    self.beam_boxes.append(bottom_beam)
 
                     mid_x = (left_support_post.top_left.x + right_support_post.bottom_right.x) / 2
                     middle_support_post = Post(
@@ -1659,8 +1930,8 @@ class Main:
                         -self.frame_lumber_height,
                         "beam",
                     )
-                    beam_boxes.append(top_beam)
-                    beam_boxes.append(bottom_beam)
+                    self.beam_boxes.append(top_beam)
+                    self.beam_boxes.append(bottom_beam)
 
                     mid_x = (left_support_post.top_left.x + right_support_post.bottom_right.x) / 2
                     middle_support_post = Post(
@@ -1697,16 +1968,16 @@ class Main:
         # posts audit, check heights -> where do hand rails need to be in what way
 
         print("\n"* 10)
-        posts.extend(even_more_extra_posts)
+        self.posts.extend(even_more_extra_posts)
 
-        for post in posts:
+        for post in self.posts:
             print(post)
         print("\n"* 10)
         left_posts=[]
         right_posts=[]
         back_posts=[]
         front_posts=[]
-        for post in posts:
+        for post in self.posts:
             post_center_x = post.center.x
             post_center_y = post.center.y
 
@@ -1737,7 +2008,6 @@ class Main:
             right_frame=Box(Point(self.deck_width-self.frame_lumber_width, -self.frame_lumber_width),Point(self.deck_width, -self.deck_length+self.frame_lumber_width),self.frame_lumber_height,0,"Frame")
 
         """
-        cleats = []
         for post in front_posts:
             # back_frame
             cleat_dist = post.height - self.post_height_above_frame
@@ -1758,7 +2028,7 @@ class Main:
 
             if top_x >= back_frame.top_left.x and bottom_x <= back_frame.top_right.x:
                 cleat = Box(Point(top_x, top_y), Point(bottom_x, bottom_y), cleat_dist, cleat_height, "Cleat")
-                cleats.append(cleat)
+                self.cleats.append(cleat)
         
         for post in back_posts:
             # front_frame
@@ -1779,7 +2049,7 @@ class Main:
             overlaps_x = bottom_x >= front_frame.top_left.x and top_x <= front_frame.top_right.x
             if True:  # temporary check: remove `or True` once X coordinates are confirmed
                 cleat = Box(Point(top_x, top_y), Point(bottom_x, bottom_y), cleat_dist, cleat_height, "Cleat")
-                cleats.append(cleat)
+                self.cleats.append(cleat)
 
         for post in right_posts:
             # right_frame
@@ -1801,7 +2071,7 @@ class Main:
 
             if bottom_y >= right_frame.bottom_left.y and top_y <= right_frame.top_left.y:
                 cleat = Box(Point(top_x, top_y), Point(bottom_x, bottom_y), cleat_dist, cleat_height, "Cleat")
-                cleats.append(cleat)
+                self.cleats.append(cleat)
 
         for post in left_posts:
             # left_frame
@@ -1823,7 +2093,7 @@ class Main:
 
             if bottom_y >= left_frame.bottom_left.y and top_y <= left_frame.top_left.y:
                 cleat = Box(Point(top_x, top_y), Point(bottom_x, bottom_y), cleat_dist, cleat_height, "Cleat")
-                cleats.append(cleat)
+                self.cleats.append(cleat)
                 
                 
 
@@ -2199,20 +2469,366 @@ class Main:
                     front_posts[i] = Post(
                         Point(post.top_left.x, post.top_left.y),
                         Point(post.bottom_right.x, post.bottom_right.y),
-                        post.height - self.post_height_above_frame+self.frame_lumber_height,
+                        post.height - self.post_height_above_frame + self.frame_lumber_height,
                         5.5,
-                        "post_short",post.ending
+                        "post_short",
+                        post.ending,
                     )
             elif side == "Back":
                 back_hand_rails = []
+                for i, post in enumerate(back_posts):
+                    back_posts[i] = Post(
+                        Point(post.top_left.x, post.top_left.y),
+                        Point(post.bottom_right.x, post.bottom_right.y),
+                        post.height - self.post_height_above_frame + self.frame_lumber_height,
+                        5.5,
+                        "post_short",
+                        post.ending,
+                    )
             elif side == "Left":
                 left_hand_rails = []
+                for i, post in enumerate(left_posts):
+                    left_posts[i] = Post(
+                        Point(post.top_left.x, post.top_left.y),
+                        Point(post.bottom_right.x, post.bottom_right.y),
+                        post.height - self.post_height_above_frame + self.frame_lumber_height,
+                        5.5,
+                        "post_short",
+                        post.ending,
+                    )
             elif side == "Right":
                 right_hand_rails = []
+                for i, post in enumerate(right_posts):
+                    right_posts[i] = Post(
+                        Point(post.top_left.x, post.top_left.y),
+                        Point(post.bottom_right.x, post.bottom_right.y),
+                        post.height - self.post_height_above_frame + self.frame_lumber_height,
+                        5.5,
+                        "post_short",
+                        post.ending,
+                    )
 
+        # final hand rails audit
+        #
+        """
+        frame.extend(back_hand_rails)
+                frame.extend(front_hand_rails)
+                frame.extend(left_hand_rails)
+                frame.extend(right_hand_rails)
+                """
+        #
+        
+        
+        
+        
+        front_left_corner=None
+        front_right_corner=None
+        back_left_corner=None
+        back_right_corner=None
+        """
+        if front_hand_rails != []:
+            None
+            if left_hand_rails != []:
+                # check if front hand rail is to the left of left hand rail
+                if front_hand_rails[0].bottom_right.x < left_hand_rails[0].top_left.x:
+                    front_left_corner="45connect"
+                else:
+                    front_left_corner="Straight_Front"
+            else:
+                front_left_corner="Straight_Front"
 
+            if right_hand_rails != []:
+                front_right_corner="45connect"
+            else:
+                front_right_corner="Straight_Front"
+
+        else:
+            front_left_corner="Straight_Left"
+            front_right_corner="Straight_Right"
+        """
         
 
+        def rail_bounds_2d(rail):
+            return (
+                min(rail.top_left.x, rail.bottom_right.x),
+                max(rail.top_left.x, rail.bottom_right.x),
+                min(rail.top_left.y, rail.bottom_right.y),
+                max(rail.top_left.y, rail.bottom_right.y),
+            )
+
+        def boxes_overlap_2d(a, b, eps=0.0):
+            ax1, ax2, ay1, ay2 = rail_bounds_2d(a)
+            bx1, bx2, by1, by2 = rail_bounds_2d(b)
+            return (
+                ax1 < bx2 - eps and ax2 > bx1 + eps
+                and ay1 < by2 - eps and ay2 > by1 + eps
+            )
+
+        def pair_overlapping_rails_2d(side_rails, *, mode="all", eps=0.0):
+            """
+            mode:
+              - "all": every overlapping (rail_a, rail_b) pair across all rails
+              - "same_axis": only pairs from the same side (e.g. front + front)
+              - "two_side": only pairs from different sides (e.g. front + left)
+            """
+            tagged = [
+                (side, rail)
+                for side, rails in side_rails.items()
+                for rail in rails
+            ]
+
+            pairs = []
+            for (side_a, rail_a), (side_b, rail_b) in combinations(tagged, 2):
+                if mode == "same_axis" and side_a != side_b:
+                    continue
+                if mode == "two_side" and side_a == side_b:
+                    continue
+                if boxes_overlap_2d(rail_a, rail_b, eps=eps):
+                    pairs.append({
+                        "sides": (side_a, side_b),
+                        "rails": (rail_a, rail_b),
+                    })
+            return pairs
+
+        def _merge_box_pair(box_a, box_b):
+            min_x = min(box_a.top_left.x, box_a.bottom_right.x, box_b.top_left.x, box_b.bottom_right.x)
+            max_x = max(box_a.top_left.x, box_a.bottom_right.x, box_b.top_left.x, box_b.bottom_right.x)
+            max_y = max(box_a.top_left.y, box_a.bottom_right.y, box_b.top_left.y, box_b.bottom_right.y)
+            min_y = min(box_a.top_left.y, box_a.bottom_right.y, box_b.top_left.y, box_b.bottom_right.y)
+            return Box(
+                top_left=Point(x=min_x, y=max_y),
+                bottom_right=Point(x=max_x, y=min_y),
+                height=max(box_a.height, box_b.height),
+                z=min(box_a.z, box_b.z),
+                id=box_a.id or box_b.id,
+            )
+
+        def _box_length_for_side(box, side):
+            if side in ("front", "back"):
+                return abs(box.bottom_right.x - box.top_left.x)
+            if side in ("left", "right"):
+                return abs(box.bottom_right.y - box.top_left.y)
+            raise ValueError(f"Unknown side: {side}")
+
+        def _butt_shorter_to_longer(side_a, box_a, side_b, box_b):
+            len_a = _box_length_for_side(box_a, side_a)
+            len_b = _box_length_for_side(box_b, side_b)
+
+            if len_a >= len_b:
+                longer_side, longer_box = side_a, box_a
+                shorter_side, shorter_box = side_b, box_b
+            else:
+                longer_side, longer_box = side_b, box_b
+                shorter_side, shorter_box = side_a, box_a
+
+            l_x1, l_x2 = (
+                min(longer_box.top_left.x, longer_box.bottom_right.x),
+                max(longer_box.top_left.x, longer_box.bottom_right.x),
+            )
+            l_y1, l_y2 = (
+                min(longer_box.top_left.y, longer_box.bottom_right.y),
+                max(longer_box.top_left.y, longer_box.bottom_right.y),
+            )
+
+            s_x1, s_x2 = (
+                min(shorter_box.top_left.x, shorter_box.bottom_right.x),
+                max(shorter_box.top_left.x, shorter_box.bottom_right.x),
+            )
+            s_top_y = max(shorter_box.top_left.y, shorter_box.bottom_right.y)
+            s_bot_y = min(shorter_box.top_left.y, shorter_box.bottom_right.y)
+
+            if shorter_side in ("front", "back"):
+                # Check which end of the horizontal rail enters the vertical rail's X span
+                overlap_left = max(0.0, min(s_x2, l_x2) - max(s_x1, l_x1))
+                if overlap_left <= 0:
+                    trimmed_shorter = shorter_box
+                elif abs(s_x1 - l_x1) < abs(s_x2 - l_x2):
+                    # Left end is inside the corner -> push start to l_x2 (or l_x1 for flush miter)
+                    new_x1 = min(l_x2, s_x2)
+                    trimmed_shorter = Box(
+                        top_left=Point(new_x1, s_top_y),
+                        bottom_right=Point(s_x2, s_bot_y),
+                        height=shorter_box.height,
+                        z=shorter_box.z,
+                        id=shorter_box.id,
+                    )
+                else:
+                    # Right end is inside the corner -> pull end back to l_x1
+                    new_x2 = max(l_x1, s_x1)
+                    trimmed_shorter = Box(
+                        top_left=Point(s_x1, s_top_y),
+                        bottom_right=Point(new_x2, s_bot_y),
+                        height=shorter_box.height,
+                        z=shorter_box.z,
+                        id=shorter_box.id,
+                    )
+            else:
+                # Vertical rail (left/right): clamp the Y end that enters the horizontal rail's Y span
+                dist_top_to_band = abs(s_top_y - (l_y1 + l_y2) / 2)
+                dist_bot_to_band = abs(s_bot_y - (l_y1 + l_y2) / 2)
+                if dist_top_to_band < dist_bot_to_band:
+                    # Top end (closer to 0) is inside the corner -> move top_y down to l_y1
+                    new_top_y = min(s_top_y, l_y1)
+                    trimmed_shorter = Box(
+                        top_left=Point(s_x1, new_top_y),
+                        bottom_right=Point(s_x2, s_bot_y),
+                        height=shorter_box.height,
+                        z=shorter_box.z,
+                        id=shorter_box.id,
+                    )
+                else:
+                    # Bottom end (more negative) is inside the corner -> move bot_y up to l_y2
+                    new_bot_y = max(s_bot_y, l_y2)
+                    trimmed_shorter = Box(
+                        top_left=Point(s_x1, s_top_y),
+                        bottom_right=Point(s_x2, new_bot_y),
+                        height=shorter_box.height,
+                        z=shorter_box.z,
+                        id=shorter_box.id,
+                    )
+
+            if longer_side == side_a:
+                return longer_box, trimmed_shorter, longer_side
+            return trimmed_shorter, longer_box, longer_side
+
+        side_rails = {
+            "front": list(front_hand_rails),
+            "back":  list(back_hand_rails),
+            "left":  list(left_hand_rails),
+            "right": list(right_hand_rails),
+        }
+        same_axis_pairs = pair_overlapping_rails_2d(side_rails, mode="same_axis")
+
+        # 1. Merge same-axis overlaps (preserving non-overlapping rails and chaining 3+ overlaps)
+        final_rails_by_side = {side: list(rails) for side, rails in side_rails.items()}
+        for side, rails in final_rails_by_side.items():
+            changed = True
+            while changed:
+                changed = False
+                n = len(rails)
+                for i in range(n):
+                    for j in range(i + 1, n):
+                        if boxes_overlap_2d(rails[i], rails[j]):
+                            rails[i] = _merge_box_pair(rails[i], rails[j])
+                            del rails[j]
+                            changed = True
+                            break
+                    if changed:
+                        break
+
+        # 2. Detect two-side overlaps on the merged rails, butt shorter to longer, mark 45connect
+        two_side_pairs = pair_overlapping_rails_2d(final_rails_by_side, mode="two_side")
+
+        corner_by_sides = {
+            frozenset(("front", "left")): "front_left",
+            frozenset(("front", "right")): "front_right",
+            frozenset(("back", "left")): "back_left",
+            frozenset(("back", "right")): "back_right",
+        }
+        corner_connections = {}
+        adjusted_two_side_pairs = []
+
+        for pair in two_side_pairs:
+            side_a, side_b = pair["sides"]
+            box_a, box_b = pair["rails"]
+
+            new_a, new_b, longer_side = _butt_shorter_to_longer(side_a, box_a, side_b, box_b)
+            adjusted_two_side_pairs.append({
+                "sides": (side_a, side_b),
+                "orig_rails": (box_a, box_b),
+                "rails": (new_a, new_b),
+                "longer_side": longer_side,
+            })
+
+            corner_name = corner_by_sides.get(frozenset((side_a, side_b)))
+            if corner_name:
+                corner_connections[corner_name] = "45connect"
+
+        # 3. Write trimmed shorter boxes back into final_rails_by_side (chaining if needed)
+        for pair in adjusted_two_side_pairs:
+            side_a, side_b = pair["sides"]
+            orig_a, orig_b = pair["orig_rails"]
+            new_a, new_b = pair["rails"]
+
+            for side, orig_box, new_box in ((side_a, orig_a, new_a), (side_b, orig_b, new_b)):
+                if new_box is orig_box:
+                    continue
+                rails = final_rails_by_side[side]
+                for idx, existing in enumerate(rails):
+                    if existing is orig_box:
+                        rails[idx] = new_box
+                        break
+
+        # 4. Determine connected directions for all non-overlapping corners
+        zone = self.handrail_board_width * 4
+        corner_boxes = {
+            "front_left":  (0.0, zone, -zone, 0.0),
+            "front_right": (self.deck_width - zone, self.deck_width, -zone, 0.0),
+            "back_left":   (0.0, zone, -self.deck_length, -self.deck_length + zone),
+            "back_right":  (self.deck_width - zone, self.deck_width, -self.deck_length, -self.deck_length + zone),
+        }
+        corner_directions = {
+            "front_left":  ("front", "left",  "Straight_Front", "Straight_Left"),
+            "front_right": ("front", "right", "Straight_Front", "Straight_Right"),
+            "back_left":   ("back",  "left",  "Straight_Back",  "Straight_Left"),
+            "back_right":  ("back",  "right", "Straight_Back",  "Straight_Right"),
+        }
+
+        def hits_corner(rail, box):
+            x1, x2, y1, y2 = box
+            rx1, rx2, ry1, ry2 = rail_bounds_2d(rail)
+            return rx1 < x2 and rx2 > x1 and ry1 < y2 and ry2 > y1
+
+        for corner_name, (s1, s2, label1, label2) in corner_directions.items():
+            if corner_name in corner_connections:
+                continue
+            box = corner_boxes[corner_name]
+            has_s1 = any(hits_corner(r, box) for r in final_rails_by_side.get(s1, []))
+            has_s2 = any(hits_corner(r, box) for r in final_rails_by_side.get(s2, []))
+            if has_s1 and has_s2:
+                corner_connections[corner_name] = "45connect"
+            elif has_s1:
+                corner_connections[corner_name] = label1
+            elif has_s2:
+                corner_connections[corner_name] = label2
+            else:
+                corner_connections[corner_name] = None
+
+        self.corner_connections = corner_connections
+
+        front_final_rails = final_rails_by_side["front"]
+        back_final_rails = final_rails_by_side["back"]
+        left_final_rails = final_rails_by_side["left"]
+        right_final_rails = final_rails_by_side["right"]
+
+
+        print(corner_connections)
+
+        self.rails=front_final_rails+ back_final_rails+ left_final_rails+ right_final_rails
+        for rails in (front_final_rails, back_final_rails, left_final_rails, right_final_rails):
+            for rail in list(rails):
+                self.rails.append(
+                    Box(
+                        Point(rail.top_left.x, rail.top_left.y),
+                        Point(rail.bottom_right.x, rail.bottom_right.y),
+                        rail.height,
+                        self.middle_handrail_Z,
+                        "midrail",
+                    )
+                )
+
+
+        """
+        for post in front_hand_rails:
+            print(post)
+        for post in left_hand_rails:  
+            print(post)
+        for post in right_hand_rails:
+            print(post)
+        for post in back_hand_rails:
+            print(post)
+        """
+        #input("Press Enter to continue...")
 
         # deckin
 
@@ -2222,29 +2838,18 @@ class Main:
 
 
 
-        final_posts=[]
+        
         #final_posts.extend(even_more_extra_posts)
         #final_posts.extend
         for post in even_more_extra_posts:
             if post.id == "beam_post":
-                final_posts.append(post)
+                self.final_posts.append(post)
 
         #final_posts.extend(extra_post)
-        final_posts.extend(front_posts)
-        final_posts.extend(back_posts)
-        final_posts.extend(left_posts)
-        final_posts.extend(right_posts)
-
-        frame.extend(beam_boxes)
-        frame.extend(cleats)
-
-        frame.extend(back_hand_rails)
-        frame.extend(front_hand_rails)
-        frame.extend(left_hand_rails)
-        frame.extend(right_hand_rails)
-                
-                    
-        
+        self.final_posts.extend(front_posts)
+        self.final_posts.extend(back_posts)
+        self.final_posts.extend(left_posts)
+        self.final_posts.extend(right_posts)
 
         # changes to joist from posts
 
@@ -2252,17 +2857,213 @@ class Main:
 
         # compute all and compare changes
 
-        frame.extend(joists)
-        frame.extend(final_posts)
-        
-        for i in range(len(frame)):
-            print(frame[i])
-            self.make_block(frame[i])
 
-        self.draw_parts(frame)
+        self.deck_final.extend(self.frame)
+        self.deck_final.extend(self.joist)
+        self.deck_final.extend(self.final_posts)
+
+        self.deck_final.extend(self.rails)
+
+
+        self.deck_final.extend(self.beam_boxes)
+        self.deck_final.extend(self.cleats)
+        
+        for i in range(len(self.deck_final)):
+            print(self.deck_final[i])
+            self.make_block(self.deck_final[i])
+
+        #self.draw_parts(self.deck_final)
+        print(self.design_mat_list)
+        print("Total cleat distance:", self.total_cleat_dist)
+
+        if self.deck_ramp == True:
+            self.build_da_ramp(self.deck_final)
+
         #print(frame)
     
+    def build_da_ramp(self, deck_final):
+        print("RAMPING IS RUNNIG")
+        ramp_posts = [box for box in deck_final if "Ramp" in box.id]
+        if len(ramp_posts) < 2:
+            return
+        
+        ramp_post1 = ramp_posts[0]
+        ramp_post2 = ramp_posts[1]
+        self.ramp_final = []
 
+        if ramp_post1.top_left.x == ramp_post2.top_left.x:
+            print("Ramp posts are aligned on x")
+            if ramp_post1.top_left.y < ramp_post2.top_left.y:
+                print("Ramp post 1 is below ramp post 2; swapping")
+                ramp_post1, ramp_post2 = ramp_post2, ramp_post1
+
+            if (self.ramp_connection_side == "Right"):
+                anchor_x = ramp_post2.bottom_left.x
+                anchor_y = ramp_post2.bottom_left.y
+            else: # left
+                anchor_x = ramp_post1.bottom_right.x
+                anchor_y = ramp_post1.bottom_right.y
+                
+
+        elif ramp_post1.top_left.y == ramp_post2.top_left.y:
+            print("Ramp posts are aligned on y")
+            if ramp_post1.top_left.x > ramp_post2.top_left.x:
+                print("Ramp post 1 is to the right of ramp post 2; swapping")
+                ramp_post1, ramp_post2 = ramp_post2, ramp_post1
+
+            if (self.ramp_connection_side == "Front"):
+                anchor_x = ramp_post2.top_left.x
+                anchor_y = ramp_post2.top_left.y
+            else:
+                anchor_x = ramp_post1.bottom_right.x
+                anchor_y = ramp_post1.bottom_right.y
+        
+
+        pre_frame_cal={}
+        # size, slope/flat, angles,
+        flat_lookup="LAN", "TL", "TR", "UTURNL", "UTURNR"
+        prev_key = None
+
+        for i, obj in enumerate(self.ramp_description):
+
+            prev = self.ramp_description[i - 1] if i > 0 else "First"
+            next = self.ramp_description[i + 1] if i + 1 < len(self.ramp_description) else "Last"
+
+            key = None
+
+            if "LAN" in obj:
+                key = "LAN_" + str(i)
+                pre_frame_cal[key] = {"size": 48, "slope": "Flat", "angle": "NA"}
+
+            if "TL" in obj:
+                key = "TL_" + str(i)
+                pre_frame_cal[key] = {"size": 48, "slope": "Flat", "angle": "NA"}
+
+            if "TR" in obj:
+                key = "TR_" + str(i)
+                pre_frame_cal[key] = {"size": 48, "slope": "Flat", "angle": "NA"}
+
+            if "UTURNL" in obj:
+                key = "UTURNL_" + str(i)
+                pre_frame_cal[key] = {"size": 48, "slope": "Flat", "angle": "NA"}
+
+            if "UTURNR" in obj:
+                key = "UTURNR_" + str(i)
+                pre_frame_cal[key] = {"size": 48, "slope": "Flat", "angle": "NA"}
+
+            # sloped
+            if "ft" in obj or "in" in obj:
+                if "ft" in obj:
+                    num = float(obj.replace("ft", "")) * 12
+                else:
+                    num = float(obj.replace("in", ""))
+
+                ang = "NA"
+                prev_is_flat = prev_key is not None and pre_frame_cal[prev_key]["slope"] == "Flat"
+                if prev == "First" or prev_is_flat:
+                    ang = "FA"
+
+                if next in flat_lookup:
+                    if ang == "FA":
+                        ang = "FABA"
+                    else:
+                        ang = "BA"
+
+                key = "Box_" + str(i)
+                pre_frame_cal[key] = {"size": num, "slope": "Slope", "angle": ang}
+
+            if key is not None:
+                prev_key = key
+        TURN_MAP = {
+    "Right":  {"TL": "Back",  "TR": "Front", "UTURNL": "Left",  "UTURNR": "Left"},
+    "Left":   {"TL": "Front", "TR": "Back",  "UTURNL": "Right", "UTURNR": "Right"},
+    "Back":   {"TL": "Left",  "TR": "Right", "UTURNL": "Front", "UTURNR": "Front"},
+    "Front":  {"TL": "Right", "TR": "Left",  "UTURNL": "Back",  "UTURNR": "Back"},
+        }
+        # How much to shift sideways (in "ramp_width" units) when leaving a turn box
+        # Tune +1 / -1 if a specific side_connected flips the other way
+        SIDE_SHIFT = {
+            "TL":     (0, 1),    # step along new dir, shift 1 width sideways
+            "TR":     (0, -1),
+            "UTURNL": (0, 1),    # parallel return lane
+            "UTURNR": (0, -1),
+        }
+        side_map = {
+                    "Right": (1, 0),    # +x
+                    "Left":  (-1, 0),   # -x
+                    "Back":  (0, 1),    # +y
+                    "Front": (0, -1),   # -y
+                }
+        
+        pending_shift_x = 0.0
+        pending_shift_y = 0.0
+
+        def next_side(current_side: str, label: str) -> tuple[str, float, float]:
+            shift_x = 0.0
+            shift_y = 0.0
+
+            for code in ("UTURNL", "UTURNR", "TL", "TR"):
+                if code in label:
+                    new_side = TURN_MAP[current_side][code]
+                    shift_along, shift_perp = SIDE_SHIFT[code]
+
+                    dx, dy = side_map[new_side]
+                    px, py = -dy, dx  # perpendicular to the NEW direction
+
+                    shift_x = (dx * shift_along + px * shift_perp) * 48
+                    shift_y = (dy * shift_along + py * shift_perp) * 48
+                    return new_side, shift_x, shift_y
+
+            return current_side, shift_x, shift_y
+
+        current_side = self.ramp_connection_side
+        frames = []
+
+        # Pair each key in pre_frame_cal with its original description item
+        items = list(zip(self.ramp_description, pre_frame_cal.items()))
+
+        for i, (raw_obj, (key, info)) in enumerate(items):
+            length_box = info["size"]
+
+            if i == 0:
+                top_left = Point(anchor_x, anchor_y)
+            else:
+                prev_frame = frames[-1]
+                prev_side = prev_frame.side_connected
+                dx, dy = side_map[prev_side]
+                prev_len = prev_frame.get_length()
+
+                anchor_x = prev_frame.top_left.x + (dx * prev_len) + pending_shift_x
+                anchor_y = prev_frame.top_left.y + (dy * prev_len) + pending_shift_y
+                top_left = Point(anchor_x, anchor_y)
+
+                # Reset shift after applying it once
+                pending_shift_x = 0.0
+                pending_shift_y = 0.0
+
+            # Build this frame using the direction going INTO it
+            frame_obj = Frame(top_left, length_box, current_side, "slope")
+            frames.append(frame_obj)
+
+            # Rotate direction for the NEXT frame and save any turn/U-turn shift
+            current_side, pending_shift_x, pending_shift_y = next_side(current_side, raw_obj)
+
+        
+        for frame in frames:
+            self.ramp_final.extend(frame.get_parts())
+
+
+        self.ramp_final.extend(ramp_posts)
+        self.draw_parts(self.ramp_final)
+
+        #top_left = Point(anchor_x, anchor_y)
+        #first_frame = frame(top_left, self.ramp_connection_side, "slope")
+
+        #self.ramp_final.extend(first_frame.get_parts())
+        
+
+            
+        
     """
     def make_connection(self,box1,box2,given_offsetX=0,given_offsetY=0,given_offsetZ=0):
 
@@ -2428,7 +3229,8 @@ class Main:
 
 
     def make_block(self, box, is_deck_board=False):
-
+        
+        self.design_mat_list_add(box)
         x_min = min(box.top_left.x, box.bottom_right.x)
         y_min = min(box.top_left.y, box.bottom_right.y)
 
@@ -2575,16 +3377,17 @@ class Main:
 deck_test={"Length":"144",
       "Width": "96",
       "height_to_door": "36",
-      "pavers_house": True,
-      "No_handrail_side": ["Left","Bottom"],
+      "pavers_house": False,
+      "No_handrail_side": [],
       "decking_orientation": "Length"
       }
 
 Ramp={
-        "Description": "8ft,8ft,LAN,8ft",
-        "Ramp_connection_side": "Back",
-        "Ramp_connection_corner": "Back_Left",
-        "Ramp_connection_offset": 20
+        "Description": ["8ft","TR","16ft","TL","8ft"],
+        "Slope": 5,
+        "Ramp_connection_side": "Right",
+        "Ramp_connection_corner": "Right_Front",
+        "Ramp_connection_offset": 30
     }
 
 stairs = {
@@ -2602,7 +3405,7 @@ stairs = {
         },
 }
 #stairs ={} ##############################
-
+"""
 stairs = {
     "Stair_Front_Front_Left": {
         "Stair_width": 36,
@@ -2653,6 +3456,7 @@ stairs = {
         "Stair_connection_offset": 15,
     },
 }
+"""
 deck={"Length":"96",
       "Width": "144",
       "height_to_door": "32",
@@ -2665,7 +3469,7 @@ deck2={"Length":"192",
       "Width": "192",
       "height_to_door": "36",
       "pavers_house":  False,
-     "No_handrail_side": ["Front"],
+     "No_handrail_side": [],#["Front","Right"],
       "decking_orientation": "Width"
       }
 deck3={"Length":"96",
@@ -2696,7 +3500,7 @@ for side, corners in valid_corners.items():
         Main(deck_test,Ramp)
 """
 
-main=Main(deck2,None,stairs)
+main=Main(deck_test,Ramp,stairs)
 
 
 
