@@ -57,16 +57,21 @@ class Complex_Box(Box):
 class Post(Box):
     ending: str = None  # "block", "paver", or "concrete"
 
+@dataclass
 class Complex_post(Post):
     angle_top: float = 0
+    direction: str = "-y"
 
 class Frame:
-    def __init__(self, anchor,length, direction, angle, angle_number, ramp_width,starting_z):
+    def __init__(self, anchor,length, direction, angle, angle_number, ramp_width,starting_z,type,ground,name):
         self.anchor = anchor
 
         self.anchor_x = anchor.x
         self.anchor_y = anchor.y
         self.starting_z = starting_z
+        self.type = type
+        self.ground = ground
+        self.name = name
 
         self.box_length = length
         self.direction = direction
@@ -77,6 +82,9 @@ class Frame:
 
         self.ramp_width = ramp_width
         self.frame_width = 1.5
+        self.post_width = 3.5
+
+        self.handrail_height = 36
 
         self.side_map = {
             "Right": (1, 0),    # +x
@@ -126,21 +134,24 @@ class Frame:
         top_left = Point(min(xs), max(ys))
         bottom_right = Point(max(xs), min(ys))
 
-        # Match your Box.__init__ signature (e.g. Box(top_left, bottom_right, height, z, id))
-        rotated_box = Complex_Box(top_left, bottom_right, box.height, box.z, box.id, box.angle_front, box.angle_back)
-        rotated_box.height = box.height
-        rotated_box.z = box.z
-        rotated_box.id = box.id
-        rotated_box.angle_front = box.angle_front
-        rotated_box.angle_back = box.angle_back
-        rotated_box.direction = direction
-        return rotated_box
+        if isinstance(box, Complex_post):
+            return Complex_post(
+                top_left, bottom_right, box.height, box.z, box.id,
+                box.ending, box.angle_top, direction
+            )
+        if isinstance(box, Complex_Box):
+            return Complex_Box(
+                top_left, bottom_right, box.height, box.z, box.id,
+                box.angle_front, box.angle_back, direction
+            )
+        return Box(top_left, bottom_right, box.height, box.z, box.id)
 
     def make_2x6_frame(self):
         ax, ay = self.anchor.x, self.anchor.y
         w = self.ramp_width
         length = self.box_length
         fw = self.frame_width
+        parts = []
 
         # Build corners in local (-y) space first
         if self.direction == "-y":
@@ -168,29 +179,237 @@ class Frame:
             Point(ax + w - fw, ay - fw),
             5.5, self.starting_z, "ramp_test", 0,0
         )
-        local_bottom_45 = Complex_Box(
-            Point(ax + fw, ay - length + fw),
-            Point(ax + w - fw, ay - length),  
-            5.5, self.starting_z-self._drop_at_point(length), "ramp_test:bottom_45", 0,0
-        )
+        sloped = (self.type == "Slope")
+        dx_b = 5.5 * math.tan(math.radians(abs(self.angle_back))) if (sloped and self.angle_back) else 0
+        self.effective_len = length - dx_b
+        self.run = self._run_at_point(self.effective_len) if sloped else length
+        end_y = ay - self.run
+
+        if sloped:
+            local_bottom_45 = Complex_Box(
+                Point(ax + fw, end_y + fw),
+                Point(ax + w - fw, end_y),
+                5.5, self.starting_z - self._drop_at_point(self.effective_len), self.name, 0, 0
+            )
+        else:
+            local_bottom_45 = Complex_Box(
+                            Point(ax + fw, ay - length + fw),
+                            Point(ax + w - fw, ay - length),  
+                            5.5, self.starting_z, self.name, 0,0
+                        )
+
+        # blocking
+        if self.box_length <= 48:
+            num_of_supports = 2
+        elif self.box_length <= 96:
+            num_of_supports = 4
+        elif self.box_length <= 162:
+            num_of_supports = 6
+        else:
+            num_of_supports = 8
+
+        spacing = self.box_length / (num_of_supports + 1)
+        for i in range(num_of_supports):
+            dist = (i + 1) * spacing
+
+            if sloped:
+                y_center = ay - self._run_at_point(dist)
+                block_z = self.starting_z - self._drop_at_point(dist)
+            else:
+                y_center = ay - dist
+                block_z = self.starting_z
+
+            if i % 2 == 0:
+                # Left bay (left rail to mid joist)
+                x_left = ax + fw
+                x_right = ax + w / 2 - fw / 2
+            else:
+                # Right bay (mid joist to right rail)
+                x_left = ax + w / 2 + fw / 2
+                x_right = ax + w - fw
+
+            blocking = Complex_Box(
+                Point(x_left, y_center + fw / 2),
+                Point(x_right, y_center - fw / 2),
+                5.5,
+                block_z,
+                self.name + "_Blocking",
+                0,
+                0,
+            )
+            parts.append(blocking)
+            
+
         # complex boxes
         local_8ft_L = Complex_Box(
             Point(ax, ay),
             Point(ax + fw, ay - length),
-            5.5, 0.0, "ramp_test", self.angle_front, self.angle_back
+            5.5, self.starting_z, self.name, self.angle_front, self.angle_back
         )
         local_8ft_R = Complex_Box(
             Point(ax + w - fw, ay),
             Point(ax + w, ay - length),
-            5.5, 0.0, "ramp_test:8ft_R", self.angle_front, self.angle_back
+            5.5, self.starting_z, self.name, self.angle_front, self.angle_back
         )
         local_mid_joist = Complex_Box(
             Point(ax + w/2-fw/2, ay-fw),
             Point(ax + w/2+fw/2, ay - length+(fw)),
-            5.5, 0.0, "ramp_test:mid_joist", self.angle_front, self.angle_back
+            5.5, self.starting_z, self.name, self.angle_front, self.angle_back
         )
 
-        parts = [local_top_45, local_8ft_L, local_8ft_R, local_bottom_45, local_mid_joist]
+        # POSTS
+        prefix = self.name.split("_", 1)[0]
+
+        back_post_flush = (self.angle_back != 0 or prefix in ["UTURNL","UTURNR"])
+
+        if back_post_flush:
+            near_y = end_y + self.post_width
+        else:
+            near_y = end_y + self.post_width / 2
+        far_y = near_y - self.post_width
+
+        #print(self.name,back_post_flush)
+
+        d = ay - near_y   # horizontal distance to the uphill face of the post
+        drop = d * math.tan(math.radians(self.angle_number)) if sloped else 0
+        post_angle = self.angle_number if sloped else 0
+
+        ground_z = 5.5 + 1 - self.ground
+        frame_bottom = self.starting_z - drop
+        post_top = frame_bottom + 5.5 + self.handrail_height
+        cleatable = frame_bottom - ground_z
+        safe_cleat = 4
+
+        if cleatable - 5.5 >= safe_cleat:
+            ending, seat = "block", 5.5
+        elif cleatable - 1.5 >= safe_cleat:
+            ending, seat = "paver", 1.5
+        else:
+            ending, seat = "concrete", -12
+
+        post_height = post_top - (ground_z + seat)
+        if ending == "concrete":
+            post_height = post_top - (frame_bottom - 12)
+
+        
+        if prefix not in ["TL","TR","UTURNL","UTURNR"]:
+            # stop funf
+            back_left_post = Complex_post(Point(ax-self.post_width, near_y), Point(ax, far_y), post_height, post_top, self.name+"_Post", ending, post_angle)
+            back_right_post = Complex_post(Point(ax+w, near_y), Point(ax+w+self.post_width, far_y), post_height, post_top, self.name+"_Post", ending, post_angle)
+
+            if self.box_length > 96:
+                # middle support posts (centered at halfway along the run)
+                beam_height = 5.5
+                mid_y = ay - self.run / 2
+                mid_near_y = mid_y + self.post_width / 2
+                mid_far_y = mid_y - self.post_width / 2
+
+                mid_d = ay - mid_near_y
+                mid_drop = mid_d * math.tan(math.radians(self.angle_number)) if sloped else 0
+                mid_frame_bottom = self.starting_z - mid_drop
+                mid_beam_bottom = mid_frame_bottom - beam_height
+                mid_post_top = mid_frame_bottom + 5.5 + self.handrail_height
+
+                # Cleatable distance is measured from the bottom of the 2x6 beam to the ground
+                mid_cleatable = mid_beam_bottom - ground_z
+
+                if mid_cleatable - 5.5 >= safe_cleat:
+                    mid_ending, mid_seat = "block", 5.5
+                elif mid_cleatable - 1.5 >= safe_cleat:
+                    mid_ending, mid_seat = "paver", 1.5
+                else:
+                    mid_ending, mid_seat = "concrete", -12
+
+                mid_post_height = (
+                    mid_post_top - (mid_beam_bottom - 12)
+                    if mid_ending == "concrete"
+                    else mid_post_top - (ground_z + mid_seat)
+                )
+
+                middle_left_post = Complex_post(
+                    Point(ax - self.post_width, mid_near_y),
+                    Point(ax, mid_far_y),
+                    mid_post_height, mid_post_top, self.name + "_Post", mid_ending, post_angle
+                )
+                middle_right_post = Complex_post(
+                    Point(ax + w, mid_near_y),
+                    Point(ax + w + self.post_width, mid_far_y),
+                    mid_post_height, mid_post_top, self.name + "_Post", mid_ending, post_angle
+                )
+
+                # 2x6 beam bolted to the uphill face of both 4x4s, directly under the frame
+                middle_beam = Complex_Box(
+                    Point(ax - self.post_width, mid_near_y + fw),
+                    Point(ax + w + self.post_width, mid_near_y),
+                    beam_height, mid_beam_bottom, self.name + "_Beam", 0, 0
+                )
+
+                parts.extend([middle_left_post, middle_right_post, middle_beam])
+
+
+        else:
+            if prefix == "TL":
+                back_left_post = Complex_post(Point(ax+self.frame_width, end_y), Point(ax+self.post_width+self.frame_width, end_y-self.post_width), post_height, post_top, self.name+"_Post", ending, 0)
+                back_right_post = Complex_post(Point(ax+w, end_y), Point(ax+w+self.post_width, end_y-self.post_width), post_height, post_top, self.name+"_Post", ending, self.angle_number )
+            elif prefix == "TR":
+                back_left_post = Complex_post(Point(ax - self.post_width, end_y), Point(ax, end_y - self.post_width), post_height, post_top, self.name + "_Post", ending, self.angle_number)
+                back_right_post = Complex_post(Point(ax + w - self.frame_width - self.post_width, end_y), Point(ax + w - self.frame_width, end_y - self.post_width), post_height, post_top, self.name + "_Post", ending, 0)
+            
+            elif prefix == "UTURNL":
+                back_left_post = Complex_post(Point(ax - self.post_width, near_y), Point(ax, far_y), post_height, post_top, self.name + "_Post", ending, post_angle)
+                back_right_post = Complex_post(Point(ax + w, near_y), Point(ax + w + self.post_width, far_y), post_height, post_top, self.name + "_Post", ending, post_angle)
+                front_left_post = Complex_post(Point(ax - self.post_width, ay), Point(ax, ay - self.post_width), post_height, post_top, self.name + "_Post", ending, post_angle)
+                parts.extend([front_left_post])
+
+            elif prefix == "UTURNR":
+                back_left_post = Complex_post(Point(ax - self.post_width, near_y), Point(ax, far_y), post_height, post_top, self.name + "_Post", ending, post_angle)
+                back_right_post = Complex_post(Point(ax + w, near_y), Point(ax + w + self.post_width, far_y), post_height, post_top, self.name + "_Post", ending, post_angle)
+                front_right_post = Complex_post(Point(ax + w, ay), Point(ax + w + self.post_width, ay - self.post_width), post_height, post_top, self.name + "_Post", ending, post_angle)
+                parts.extend([front_right_post])
+                
+        
+        
+        parts.extend([back_left_post, back_right_post])
+        
+
+        parts.extend([local_top_45, local_8ft_L, local_8ft_R, local_bottom_45, local_mid_joist])
+
+        # cleats
+        if (self.anchor == Point(0,0)):
+            # what is the ramp post endings 
+
+            two4=3.5
+            d = ay - near_y   # horizontal distance to the uphill face of the post
+            drop = 0
+            post_angle = self.angle_number if sloped else 0
+    
+            ground_z = 5.5 + 1 - self.ground
+            frame_bottom = self.starting_z - drop
+            post_top = frame_bottom + 5.5 + self.handrail_height
+            cleatable = frame_bottom - ground_z
+
+            if ((cleatable-7) > safe_cleat):
+                # ending posts is a block
+                ending="block"
+                offset_ft=7
+    
+            elif ((cleatable-1.5) > safe_cleat):
+                # ending is a paver
+                ending="paver"
+                offset_ft=1.5
+            else:
+                # ending is concrete
+                ending="concrete"
+                offset_ft=0
+
+            left_top_cleat = Complex_post(Point(ax, ay), Point(ax+fw, ay - two4), cleatable-offset_ft, frame_bottom, self.name+"_Cleat", None, post_angle)
+            right_top_cleat = Complex_post(Point(ax + w-fw, ay), Point(ax+w, ay - two4), cleatable-offset_ft, frame_bottom, self.name+"_Cleat", None, post_angle)
+
+            parts.extend([left_top_cleat, right_top_cleat])
+
+
+
+
 
         # Rotate each box around self.anchor for the other 3 directions
         if self.direction != "-y":
@@ -200,6 +419,11 @@ class Frame:
 
     def _drop_at_point(self, distance):
         return distance * math.sin(math.radians(self.angle_number))
+
+    def _run_at_point(self, distance):
+        return distance * math.cos(math.radians(self.angle_number))
+    def get_run(self):
+        return self.run
     
     def get_parts(self):
         return self.parts
@@ -211,7 +435,12 @@ class Frame:
         return self.ramp_width
 
     def get_drop(self):
-        return self._drop_at_point(self.box_length)
+        if (self.type == "Slope"):
+            return self._drop_at_point(self.box_length)
+        else:
+            return 0
+
+
 
         
 
@@ -446,18 +675,6 @@ class Main:
             for board, count in board_list:
                 print(f"Section: {section}, Board: {board}, Count: {count}")
 
-
-
-        
-
-        
-        
-
-        
-        
-
-
-
     def design_deck(self,config,ramp_config_input=None,stairs_config_input=None):
         self.deck_length = int(config["Length"])
         self.deck_width = int(config["Width"])
@@ -517,11 +734,10 @@ class Main:
         # 4 corners
         #self.deck_height_to_door + self.post_height_above_frame - self.pavers_house
         #  self.deckblock_height
-        self.cleatable_dist=self.deck_height_to_door-self.frame_lumber_height
-        #
-        # This is the post length
-        #
-        max_post_height=self.post_height_above_frame+self.deck_height_to_door-self.frame_lumber_height+.5 # idk its .5 off
+        self.cleatable_dist = self.deck_height_to_door - self.frame_lumber_height - self.decking_lumber_height
+
+        max_post_height = self.post_height_above_frame + self.deck_height_to_door - self.frame_lumber_height - self.decking_lumber_height
+
         if (self.pavers_house == True):
             if ((self.cleatable_dist-self.paver_height) > self.min_cleat_length):
                 # ending is a paver
@@ -530,7 +746,7 @@ class Main:
             else:
                 # ending is concrete
                 ending="concrete"
-                post_height=max_post_height+self.concrete_depth
+                post_height=self.post_height_above_frame+self.concrete_depth
             top_left_post=Post(Point(self.frame_lumber_width, -self.frame_lumber_width),Point(self.post_width+self.frame_lumber_width, -self.frame_lumber_width-self.post_width),post_height,self.post_height_above_frame,"Post",ending)
             top_right_post=Post(Point(self.deck_width-self.frame_lumber_width-self.post_width, -self.frame_lumber_width),Point(self.deck_width-self.frame_lumber_width, -self.frame_lumber_width-self.post_width),post_height,self.post_height_above_frame,"Post",ending)
             
@@ -546,7 +762,7 @@ class Main:
         else:
             # ending is concrete
             ending="concrete"
-            post_height=max_post_height+self.concrete_depth
+            post_height=self.post_height_above_frame+self.concrete_depth
 
         bottom_left_post=Post(Point(self.frame_lumber_width, -self.deck_length+self.frame_lumber_width),Point(self.post_width+self.frame_lumber_width, -self.deck_length+self.frame_lumber_width+self.post_width),post_height,self.post_height_above_frame,"Post",ending)
         bottom_right_post=Post(Point(self.deck_width-self.frame_lumber_width-self.post_width, -self.deck_length+self.frame_lumber_width),Point(self.deck_width-self.frame_lumber_width, -self.deck_length+self.frame_lumber_width+self.post_width),post_height,self.post_height_above_frame,"Post",ending)
@@ -2084,7 +2300,7 @@ class Main:
 
             top_x = post.bottom_left.x
             bottom_x = post.bottom_right.x
-            print("aiiiiiiiiiiiiiiiiiiiii"+str(post.bottom_left.y - front_frame.bottom_left.y))
+            #print("aiiiiiiiiiiiiiiiiiiiii"+str(post.bottom_left.y - front_frame.bottom_left.y))
             if abs(post.bottom_left.y - front_frame.bottom_left.y) == 5 or abs(post.bottom_left.y - front_frame.bottom_left.y) == 1.5:
                 bottom_y = front_frame.bottom_left.y + self.frame_lumber_width
                 top_y = bottom_y - self.frame_lumber_width
@@ -2992,11 +3208,11 @@ class Main:
 
             if "UTURNL" in obj:
                 key = "UTURNL_" + str(i)
-                pre_frame_cal[key] = {"size": 48, "slope": "Flat", "angle": "NA"}
+                pre_frame_cal[key] = {"size": 106.5, "slope": "Flat", "angle": "NA"}
 
             if "UTURNR" in obj:
                 key = "UTURNR_" + str(i)
-                pre_frame_cal[key] = {"size": 48, "slope": "Flat", "angle": "NA"}
+                pre_frame_cal[key] = {"size": 106.5 , "slope": "Flat", "angle": "NA"}
 
             # sloped
             if "ft" in obj or "in" in obj:
@@ -3046,44 +3262,104 @@ class Main:
 
         w = 48  # ramp_width
         z=0
+        pw = self.post_width  # 3.5
+
         for key, dicts in pre_frame_cal.items():
             direct = directions[direction_key]
             prefix = key.split("_", 1)[0]
             size = dicts["size"]
             angle = dicts["angle"]
+            slope = dicts["slope"]
 
-            frame = Frame(Point(local_ramp_anchor_x, local_ramp_anchor_y), size, direct, angle,self.ramp_slope,w,z)
+            # Pre-frame shift: align 106.5" box flush with outside of incoming outer post
+            if prefix == "UTURNL":
+                if direct == "-y":
+                    local_ramp_anchor_x -= pw
+                    local_ramp_anchor_y -= w
+                elif direct == "x":
+                    local_ramp_anchor_x += w
+                    local_ramp_anchor_y -= pw
+                elif direct == "+y":
+                    local_ramp_anchor_x += pw
+                    local_ramp_anchor_y += w
+                elif direct == "-x":
+                    local_ramp_anchor_x -= w
+                    local_ramp_anchor_y += pw
+                direction_key = (direction_key + 1) % 4
+            elif prefix == "UTURNR":
+                if direct == "-y":
+                    local_ramp_anchor_x += w + pw
+                elif direct == "x":
+                    local_ramp_anchor_y += w + pw
+                elif direct == "+y":
+                    local_ramp_anchor_x -= w + pw
+                elif direct == "-x":
+                    local_ramp_anchor_y -= w + pw
+                direction_key = (direction_key - 1) % 4
+
+            direct = directions[direction_key]
+            frame = Frame(
+                Point(local_ramp_anchor_x, local_ramp_anchor_y),
+                size, direct, angle, self.ramp_slope, w, z, slope, self.deck_height_to_door, key
+            )
             frames.append(frame)
 
-            z-=frame.get_drop()
+            z -= frame.get_drop()
+            step = frame.get_run()
 
+            # Post-frame shift: place outgoing 48" ramp flush against the shared center post
             if prefix not in ("TL", "TR", "UTURNL", "UTURNR"):
                 if direct == "-y":
-                    local_ramp_anchor_y -= size
+                    local_ramp_anchor_y -= step
                 elif direct == "x":
-                    local_ramp_anchor_x += size
+                    local_ramp_anchor_x += step
                 elif direct == "+y":
-                    local_ramp_anchor_y += size
+                    local_ramp_anchor_y += step
                 elif direct == "-x":
-                    local_ramp_anchor_x -= size
+                    local_ramp_anchor_x -= step
             elif prefix == "TL":
-                if direct == "-y":          # next: x  (anchor is bottom-left of next frame)
+                if direct == "-y":
                     local_ramp_anchor_x += w
-                    local_ramp_anchor_y -= size
-                elif direct == "x":         # next: +y (anchor is bottom-right of next frame)
-                    local_ramp_anchor_x += size
+                    local_ramp_anchor_y -= step
+                elif direct == "x":
+                    local_ramp_anchor_x += step
                     local_ramp_anchor_y += w
-                elif direct == "+y":        # next: -x (anchor is top-right of next frame)
+                elif direct == "+y":
                     local_ramp_anchor_x -= w
-                    local_ramp_anchor_y += size
-                elif direct == "-x":        # next: -y (anchor is top-left of next frame)
-                    local_ramp_anchor_x -= size
+                    local_ramp_anchor_y += step
+                elif direct == "-x":
+                    local_ramp_anchor_x -= step
+                    local_ramp_anchor_y -= w
+                direction_key = (direction_key + 1) % 4
+            elif prefix == "UTURNL":
+                s = step - pw  # 103.0: leaves 3.5" for outgoing outer post
+                if direct == "-y":
+                    local_ramp_anchor_x += w
+                    local_ramp_anchor_y -= s
+                elif direct == "x":
+                    local_ramp_anchor_x += s
+                    local_ramp_anchor_y += w
+                elif direct == "+y":
+                    local_ramp_anchor_x -= w
+                    local_ramp_anchor_y += s
+                elif direct == "-x":
+                    local_ramp_anchor_x -= s
                     local_ramp_anchor_y -= w
                 direction_key = (direction_key + 1) % 4
             elif prefix == "TR":
                 direction_key = (direction_key - 1) % 4
-            elif prefix in ("UTURNL", "UTURNR"):
-                direction_key = (direction_key + 2) % 4
+            elif prefix == "UTURNR":
+                shift = step - w - pw  # 55.0: lands flush on shared center post
+                if direct == "-y":
+                    local_ramp_anchor_y -= shift
+                elif direct == "x":
+                    local_ramp_anchor_x += shift
+                elif direct == "+y":
+                    local_ramp_anchor_y += shift
+                elif direct == "-x":
+                    local_ramp_anchor_x -= shift
+                direction_key = (direction_key - 1) % 4
+
 
 
         # anchor_x
@@ -3114,26 +3390,25 @@ class Main:
         dir_order = ["-y", "x", "+y", "-x"]
         rot_steps = {"-y": 0, "x": 1, "+x": 1, "+y": 2, "y": 2, "-x": 3}[movin_dir]
         def transform_box(box):
-            corners = [
-                box.top_left,
-                box.top_right,
-                box.bottom_left,
-                box.bottom_right,
-            ]
+            corners = [box.top_left, box.top_right, box.bottom_left, box.bottom_right]
             pts = [transform_point(pt) for pt in corners]
             xs = [pt.x for pt in pts]
             ys = [pt.y for pt in pts]
-            new_dir = dir_order[(dir_order.index(box.direction) + rot_steps) % 4]
-            return Complex_Box(
-                Point(min(xs), max(ys)),
-                Point(max(xs), min(ys)),
-                box.height,
-                box.z,
-                box.id,
-                box.angle_front,
-                box.angle_back,
-                new_dir,  # <-- add this
-            )
+            tl, br = Point(min(xs), max(ys)), Point(max(xs), min(ys))
+
+            if isinstance(box, Complex_post):
+                new_dir = dir_order[(dir_order.index(box.direction) + rot_steps) % 4]
+                return Complex_post(
+                    tl, br, box.height, box.z, box.id,
+                    box.ending, box.angle_top, new_dir
+                )
+            if isinstance(box, Complex_Box):
+                new_dir = dir_order[(dir_order.index(box.direction) + rot_steps) % 4]
+                return Complex_Box(
+                    tl, br, box.height, box.z, box.id,
+                    box.angle_front, box.angle_back, new_dir
+                )
+            return Box(tl, br, box.height, box.z, box.id)
 
         for frame in frames:
             self.ramp_final.extend(transform_box(part) for part in frame.get_parts())
@@ -3143,7 +3418,7 @@ class Main:
 
         for block in self.ramp_final:
             print(block)
-            input("Press Enter to continue...")
+            #input("Press Enter to continue...")
             self.make_block(block)
 
         self.draw_parts(self.ramp_final)
@@ -3248,7 +3523,7 @@ class Main:
         # 3. Position at the bottom end of the post (matching make_block's Post Z math)
         cx = post.center.x * scale
         cy = post.center.y * scale
-        post_bottom_z = self.frame_lumber_height + (post.z * scale) - (post.height * scale)
+        post_bottom_z = (post.z - post.height) * scale
         block_z = post_bottom_z - cut_z
 
         deck_block.translate(FreeCAD.Vector(cx, cy, block_z))
@@ -3302,7 +3577,7 @@ class Main:
         #    (matches make_block's Post Z math)
         cx = post.center.x * scale
         cy = post.center.y * scale
-        post_bottom_z = self.frame_lumber_height + (post.z * scale) - (post.height * scale)
+        post_bottom_z = (post.z - post.height) * scale
         paver_z = post_bottom_z - h_mm
 
         paver.translate(FreeCAD.Vector(cx, cy, paver_z))
@@ -3319,7 +3594,41 @@ class Main:
 
         doc.recompute()
         return obj
-            
+    def _make_angled_post(self, width, depth, height, angle_top, direction):
+        """Creates a vertical post (in mm) with its top face sloped downward in `direction`."""
+        is_y_axis = direction in ("-y", "+y", "y")
+        run = depth if is_y_axis else width
+        thickness = width if is_y_axis else depth
+
+        dz = run * math.tan(math.radians(angle_top))
+
+        # High coordinate is uphill for -y and -x; low coordinate is uphill for +y and +x
+        if direction in ("-y", "-x"):
+            z_low = height - dz
+            z_high = height
+        else:
+            z_low = height
+            z_high = height - dz
+
+        if is_y_axis:
+            pts = [
+                App.Vector(0, 0, 0),
+                App.Vector(0, run, 0),
+                App.Vector(0, run, z_high),
+                App.Vector(0, 0, z_low),
+            ]
+            face = Part.Face(Part.makePolygon(pts + [pts[0]]))
+            return face.extrude(App.Vector(thickness, 0, 0))
+        else:
+            pts = [
+                App.Vector(0, 0, 0),
+                App.Vector(run, 0, 0),
+                App.Vector(run, 0, z_high),
+                App.Vector(0, 0, z_low),
+            ]
+            face = Part.Face(Part.makePolygon(pts + [pts[0]]))
+            return face.extrude(App.Vector(0, thickness, 0))
+        
     def _make_angled_box(self, width, depth, height, angle_front, angle_back, direction):
         """Creates a box (in mm) with plumb/miter angles (in degrees) on the front and back ends."""
         angle_back = -angle_back  # flip back bevel direction
@@ -3420,8 +3729,17 @@ class Main:
                 box.angle_back,
                 box.direction,
             )
+        elif isinstance(box, Complex_post) and box.angle_top:
+            block = self._make_angled_post(
+                width,
+                depth,
+                height,
+                box.angle_top,
+                box.direction,
+            )
         else:
             block = Part.makeBox(width, depth, height)
+
         print(x_min,y_min,z)
         if (not isinstance(z, (int, float))):
             z=-90
@@ -3436,13 +3754,7 @@ class Main:
                     )
                 )
             else:
-                block.translate(
-                    FreeCAD.Vector(
-                    x_min,
-                        y_min,
-                        ((self.frame_lumber_height+z)-height)
-                        )
-                )
+                block.translate(FreeCAD.Vector(x_min, y_min, z - height))
             if box.ending == "block":
                 self.make_set_deck_block(box)
             elif box.ending == "paver" or box.ending == "Paver":
@@ -3563,10 +3875,10 @@ big_ramp = {
     "Ramp_connection_offset": 30
 }
 Ramp={
-        "Description": ["8ft","TL","12ft","TL","8ft","TR","8ft"],
+        "Description": ["8ft","TL","12ft","TR","12ft","UTURNR","70in","TL","8ft","UTURNL","4ft"],
         "Slope": 5,
-        "Ramp_connection_side": "Front",
-        "Ramp_connection_corner": "Front_Left",
+        "Ramp_connection_side": "Left",
+        "Ramp_connection_corner": "Left_Front",
         "Ramp_connection_offset": 15
     }
 
@@ -3682,14 +3994,23 @@ for side, corners in valid_corners.items():
 
 main=Main(deck_test,Ramp,stairs)
 
-
-
 timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+for obj in doc.Objects:
+    if hasattr(obj, "Visibility"):
+        obj.Visibility = True
+    if getattr(obj, "ViewObject", None) is not None:
+        obj.ViewObject.Visibility = True
+
+doc.recompute()
+
 file_path = (
     rf"C:\Users\weshu\OneDrive\Desktop\IMPACT 2026"
     rf"\Deck_{timestamp}.FCStd"
 )
 doc.saveAs(file_path)
+
+
+
 
 """
 
