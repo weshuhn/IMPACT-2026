@@ -62,6 +62,75 @@ class Complex_post(Post):
     angle_top: float = 0
     direction: str = "-y"
 
+class Stair:
+    def __init__(self, width, stair_drop, name="Stair", post_width=3.5, handrail_height=36):
+        self.width = width
+        self.stair_drop = stair_drop
+        self.name = name
+        self.post_width = post_width
+        self.handrail_height = handrail_height
+
+        self.stair_run = 11.0
+        self.stair_rise = 0.0
+        self.stair_parts = []
+        self.build_stair()
+
+    def build_stair(self):
+        max_riser_height = 7.5
+        num_risers = math.ceil(self.stair_drop / max_riser_height)
+        self.stair_rise = self.stair_drop / num_risers
+        num_treads = num_risers - 1
+        total_run = num_treads * self.stair_run
+
+        w = self.width
+        pw = self.post_width
+        tread_thickness = 1.5  # 2x6 / 2x12 tread thickness
+
+        # Treads in local -y space (anchor at (0, 0), deck surface at z = 5.5)
+        for i in range(num_treads):
+            y_top = -(i * self.stair_run)
+            y_bot = y_top - self.stair_run
+            tread_z = 5.5 - ((i + 1) * self.stair_rise)
+
+            tread = Box(
+                Point(0, y_top),
+                Point(w, y_bot),
+                tread_thickness,
+                tread_z,
+                f"{self.name}_Tread",
+            )
+            self.stair_parts.append(tread)
+
+        # Bottom (front) posts at the end of the stair run
+        ground_z = 5.5 - self.stair_drop
+        post_top = ground_z + self.handrail_height
+        post_height = post_top - (ground_z - 12)  # 12" into ground/concrete
+
+        front_left_post = Complex_post(
+            Point(-pw, -total_run + pw),
+            Point(0, -total_run),
+            post_height,
+            post_top,
+            f"{self.name}_Post",
+            "concrete",
+            0,
+            "-y",
+        )
+        front_right_post = Complex_post(
+            Point(w, -total_run + pw),
+            Point(w + pw, -total_run),
+            post_height,
+            post_top,
+            f"{self.name}_Post",
+            "concrete",
+            0,
+            "-y",
+        )
+        self.stair_parts.extend([front_left_post, front_right_post])
+
+    def get_parts(self):
+        return self.stair_parts
+
 class Frame:
     def __init__(self, anchor,length, direction, angle, angle_number, ramp_width,starting_z,type,ground,name):
         self.anchor = anchor
@@ -145,7 +214,40 @@ class Frame:
                 box.angle_front, box.angle_back, direction
             )
         return Box(top_left, bottom_right, box.height, box.z, box.id)
+    def _make_cleat(self, x_left, x_right, y_top, y_bot, ground_z, ending=None, safe_cleat=4, angle=None, direction="-y"):
+        if angle is None:
+            angle = self.angle_number
 
+        d = self.anchor.y - y_top
+        drop = d * math.tan(math.radians(self.angle_number)) if self.type == "Slope" else 0
+        frame_bottom = self.starting_z - drop
+        cleatable = frame_bottom - ground_z
+
+        if ending is None:
+            if (cleatable - 7) > safe_cleat:
+                ending = "block"
+            elif (cleatable - 1.5) > safe_cleat:
+                ending = "paver"
+            else:
+                ending = "concrete"
+
+        offset_map = {"block": 8.25, "paver": 1.5, "concrete": 0}
+        cleat_height = cleatable - offset_map.get(ending, 0)
+
+        if cleat_height <= 0:
+            return None
+
+        return Complex_post(
+            Point(x_left, y_top),
+            Point(x_right, y_bot),
+            cleat_height,
+            frame_bottom,
+            self.name + "_Cleat",
+            None,
+            angle,
+            direction,
+        )
+    
     def make_2x6_frame(self):
         ax, ay = self.anchor.x, self.anchor.y
         w = self.ramp_width
@@ -292,7 +394,7 @@ class Frame:
             post_height = post_top - (frame_bottom - 12)
 
         
-        if prefix not in ["TL","TR","UTURNL","UTURNR"]:
+        if prefix not in ["TL","TR","UTURNL","UTURNR","LAN"]:
             # stop funf
             back_left_post = Complex_post(Point(ax-self.post_width, near_y), Point(ax, far_y), post_height, post_top, self.name+"_Post", ending, post_angle)
             back_right_post = Complex_post(Point(ax+w, near_y), Point(ax+w+self.post_width, far_y), post_height, post_top, self.name+"_Post", ending, post_angle)
@@ -366,6 +468,10 @@ class Frame:
                 back_right_post = Complex_post(Point(ax + w, near_y), Point(ax + w + self.post_width, far_y), post_height, post_top, self.name + "_Post", ending, post_angle)
                 front_right_post = Complex_post(Point(ax + w, ay), Point(ax + w + self.post_width, ay - self.post_width), post_height, post_top, self.name + "_Post", ending, post_angle)
                 parts.extend([front_right_post])
+            elif prefix == "LAN":
+                back_left_post = Complex_post(Point(ax - self.post_width, end_y), Point(ax, end_y - self.post_width), post_height, post_top, self.name + "_Post", ending, post_angle)
+                back_right_post = Complex_post(Point(ax + w, end_y), Point(ax + w + self.post_width, end_y - self.post_width), post_height, post_top, self.name + "_Post", ending, post_angle)
+                
                 
         
         
@@ -391,7 +497,7 @@ class Frame:
             if ((cleatable-7) > safe_cleat):
                 # ending posts is a block
                 ending="block"
-                offset_ft=7
+                offset_ft=8.25
     
             elif ((cleatable-1.5) > safe_cleat):
                 # ending is a paver
@@ -406,8 +512,196 @@ class Frame:
             right_top_cleat = Complex_post(Point(ax + w-fw, ay), Point(ax+w, ay - two4), cleatable-offset_ft, frame_bottom, self.name+"_Cleat", None, post_angle)
 
             parts.extend([left_top_cleat, right_top_cleat])
+        
+        # cleats (sloped sections only)
+        if sloped:
+            two4 = 3.5
+            cleats = []
 
+            # Front cleats at the deck connection (no front posts on first box)
+            if self.anchor == Point(0, 0):
+                cleats.append(self._make_cleat(ax, ax + fw, ay, ay - two4, ground_z, safe_cleat=safe_cleat))
+                cleats.append(self._make_cleat(ax + w - fw, ax + w, ay, ay - two4, ground_z, safe_cleat=safe_cleat))
 
+            # Add a cleat under the rim joist for every post on this sloped frame
+            for part in parts:
+                if isinstance(part, Complex_post) and not (part.id and part.id.endswith("_Cleat")):
+                    if part.center.x < ax + w / 2:
+                        x_left, x_right = ax, ax + fw
+                    else:
+                        x_left, x_right = ax + w - fw, ax + w
+
+                    cleats.append(
+                        self._make_cleat(
+                            x_left, x_right,
+                            part.top_left.y, part.bottom_right.y,
+                            ground_z,
+                            ending=part.ending,
+                            safe_cleat=safe_cleat,
+                        )
+                    )
+
+            parts.extend([c for c in cleats if c is not None])
+
+        elif prefix in ("TL", "TR","LAN"):
+            two6 = 5.5
+            two4 = 3.5
+            cleats = []
+
+            if prefix == "TL":
+                # 1. Outer-front post: flat 2x6 under left rail
+                cleats.append(self._make_cleat(
+                    ax-two6+fw, ax+fw, ay, ay-fw,
+                    ground_z, ending=ending, safe_cleat=safe_cleat, angle=0
+                ))
+                # 2. Outer-back post: flat 2x6 under back rim joist
+                cleats.append(self._make_cleat(
+                    ax, ax + two6, end_y + fw, end_y,
+                    ground_z, ending=ending, safe_cleat=safe_cleat, angle=0
+                ))
+                # 3. Inner-back post: flat 2x6 under right rail + sloped 2x4 for outgoing (+x) ramp
+                cleats.append(self._make_cleat(
+                    ax + w - fw, ax + w, end_y - two6+fw, end_y+fw,
+                    ground_z, ending=ending, safe_cleat=safe_cleat, angle=0
+                ))
+                cleats.append(self._make_cleat(
+                    ax + w, ax + w + two4, end_y + fw, end_y,
+                    ground_z, ending=ending, safe_cleat=safe_cleat,
+                    angle=self.angle_number, direction="x"
+                ))
+                # 4. Inner-front post: sloped 2x4 for outgoing (+x) ramp
+                cleats.append(self._make_cleat(
+                    ax + w, ax + w + two4, ay, ay - fw,
+                    ground_z, ending=ending, safe_cleat=safe_cleat,
+                    angle=self.angle_number, direction="x"
+                ))
+
+            elif prefix == "TR":
+                # 1. Outer-front post: flat 2x6 under right rail
+                cleats.append(self._make_cleat(
+                    ax + w - fw, ax + w + two6 - fw, ay, ay - fw,
+                    ground_z, ending=ending, safe_cleat=safe_cleat, angle=0
+                ))
+                # 2. Outer-back post: flat 2x6 under back rim joist
+                cleats.append(self._make_cleat(
+                    ax + w - two6, ax + w, end_y + fw, end_y,
+                    ground_z, ending=ending, safe_cleat=safe_cleat, angle=0
+                ))
+                # 3. Inner-back post: flat 2x6 under left rail + sloped 2x4 for outgoing (-x) ramp
+                cleats.append(self._make_cleat(
+                    ax, ax + fw, end_y - two6 + fw, end_y + fw,
+                    ground_z, ending=ending, safe_cleat=safe_cleat, angle=0
+                ))
+                cleats.append(self._make_cleat(
+                    ax - two4, ax, end_y + fw, end_y,
+                    ground_z, ending=ending, safe_cleat=safe_cleat,
+                    angle=self.angle_number, direction="-x"
+                ))
+                # 4. Inner-front post: sloped 2x4 for outgoing (-x) ramp
+                cleats.append(self._make_cleat(
+                    ax - two4, ax, ay, ay - fw,
+                    ground_z, ending=ending, safe_cleat=safe_cleat,
+                    angle=self.angle_number, direction="-x"
+                ))
+
+            elif prefix == "LAN":
+                two6 = 5.5
+                two4 = 3.5
+                pw = self.post_width
+                cleats = [
+                    # Front flat 2x6 cleats (flush with outer face of posts)
+                    self._make_cleat(
+                        ax - pw, ax - pw + two6, ay, ay - fw,
+                        ground_z, ending=ending, safe_cleat=safe_cleat, angle=0
+                    ),
+                    self._make_cleat(
+                        ax + w + pw - two6, ax + w + pw, ay, ay - fw,
+                        ground_z, ending=ending, safe_cleat=safe_cleat, angle=0
+                    ),
+                    # Back flat 2x6 cleats (flush with outer face of posts)
+                    self._make_cleat(
+                        ax - pw, ax - pw + two6, end_y + fw, end_y,
+                        ground_z, ending=ending, safe_cleat=safe_cleat, angle=0
+                    ),
+                    self._make_cleat(
+                        ax + w + pw - two6, ax + w + pw, end_y + fw, end_y,
+                        ground_z, ending=ending, safe_cleat=safe_cleat, angle=0
+                    ),
+                    # Back angled 2x4 cleats for the outgoing sloped ramp (left & right)
+                    self._make_cleat(
+                        ax, ax + fw, end_y, end_y - two4,
+                        ground_z, ending=ending, safe_cleat=safe_cleat,
+                        angle=self.angle_number, direction="-y"
+                    ),
+                    self._make_cleat(
+                        ax + w - fw, ax + w, end_y, end_y - two4,
+                        ground_z, ending=ending, safe_cleat=safe_cleat,
+                        angle=self.angle_number, direction="-y"
+                    ),
+                ]
+        elif prefix in ("UTURNL", "UTURNR"):
+            two6 = 5.5
+            two4 = 3.5
+            pw = self.post_width
+            mid_y = ay - length / 2
+
+            cleats = [
+                # 4 corner flat 2x4 cleats (under left & right rails at front and back)
+                self._make_cleat(
+                    ax, ax + fw, ay, ay - two4,
+                    ground_z, ending=ending, safe_cleat=safe_cleat, angle=0
+                ),
+                self._make_cleat(
+                    ax + w - fw, ax + w, ay, ay - two4,
+                    ground_z, ending=ending, safe_cleat=safe_cleat, angle=0
+                ),
+                self._make_cleat(
+                    ax, ax + fw, end_y + two4, end_y,
+                    ground_z, ending=ending, safe_cleat=safe_cleat, angle=0
+                ),
+                self._make_cleat(
+                    ax + w - fw, ax + w, end_y + two4, end_y,
+                    ground_z, ending=ending, safe_cleat=safe_cleat, angle=0
+                ),
+            ]
+
+            if prefix == "UTURNL":
+                cx_left, cx_right = ax + w - fw, ax + w
+                ex_left, ex_right, ex_dir = ax + w, ax + w + two4, "x"
+            else:  # UTURNR
+                cx_left, cx_right = ax, ax + fw
+                ex_left, ex_right, ex_dir = ax - two4, ax, "-x"
+
+            # Center shared post flat 2x6 cleat
+            cleats.append(
+                self._make_cleat(
+                    cx_left, cx_right, mid_y + two6 / 2, mid_y - two6 / 2,
+                    ground_z, ending=ending, safe_cleat=safe_cleat, angle=0
+                )
+            )
+
+            # 2 sloped 2x4 exit cleats (center post side & far outer post side)
+            cleats.append(
+                self._make_cleat(
+                    ex_left, ex_right, mid_y - pw / 2, mid_y - pw / 2 - fw,
+                    ground_z, ending=ending, safe_cleat=safe_cleat,
+                    angle=self.angle_number, direction=ex_dir
+                )
+            )
+            cleats.append(
+                self._make_cleat(
+                    ex_left, ex_right, end_y + pw + fw, end_y + pw,
+                    ground_z, ending=ending, safe_cleat=safe_cleat,
+                    angle=self.angle_number, direction=ex_dir
+                )
+            )
+
+            
+            
+            
+            
+
+        parts.extend([c for c in cleats if c is not None])
 
 
 
@@ -2206,27 +2500,6 @@ class Main:
                         "Paver",
                     )
                     even_more_extra_posts.append(middle_support_post)
-
-        
-
-
-
-        # Stairs
-        #self.stair_run
-        self.stair_rise=0
-        max_riser_height=7.75
-        # Rise needs to be caluated, num of steps
-        #
-
-        num_risers = math.ceil(self.deck_height_to_door / max_riser_height)
-        riser_height = self.deck_height_to_door / num_risers
-        num_treads = num_risers - 1
-        total_run = num_treads * self.stair_run
-
-        #STAIRSIBNSNSS
-
-
-
         
         # posts audit, check heights -> where do hand rails need to be in what way
 
@@ -3142,8 +3415,119 @@ class Main:
         if self.deck_ramp == True:
             self.build_da_ramp(self.deck_final)
 
+        if self.deck_stairs == True:
+            self.build_da_stairs(self.deck_final)
+
         #print(frame)
     
+    def build_da_stairs(self, deck_final):
+        print("STAIRS IS RUNNING")
+        self.stair_final = []
+        dir_order = ["-y", "x", "+y", "-x"]
+
+        for stair_tag, stair_cfg in self.stairs_config_list.items():
+            width = stair_cfg["Stair_width"]
+            connection_side = stair_cfg["Stair_connection_side"]
+            stair_drop = stair_cfg.get("Stair_connection_drop", self.deck_height_to_door)
+
+            # Match posts for this specific stair (fallback to all "Stair" posts)
+            stair_posts = [b for b in deck_final if stair_tag in (b.id or "")]
+            if len(stair_posts) < 2:
+                stair_posts = [b for b in deck_final if "Stair" in (b.id or "")]
+            if len(stair_posts) < 2:
+                continue
+
+            p1, p2 = stair_posts[0], stair_posts[1]
+
+            if p1.top_left.x == p2.top_left.x:
+                if p1.top_left.y < p2.top_left.y:
+                    p1, p2 = p2, p1
+                if connection_side == "Right":
+                    anchor_x, anchor_y = p2.top_left.x, p2.top_left.y
+                else:  # Left
+                    anchor_x, anchor_y = p1.bottom_right.x, p1.bottom_right.y
+            elif p1.top_left.y == p2.top_left.y:
+                if p1.top_left.x > p2.top_left.x:
+                    p1, p2 = p2, p1
+                if connection_side == "Front":
+                    anchor_x, anchor_y = p1.top_right.x, p1.top_right.y
+                else:  # Back
+                    anchor_x, anchor_y = p2.bottom_right.x, p2.bottom_right.y
+            else:
+                continue
+
+            movin_dir = {
+                "Front": "-y",
+                "Back": "+y",
+                "Right": "x",
+                "Left": "-x",
+            }[connection_side]
+
+            rot_steps = {"-y": 0, "x": 1, "+y": 2, "-x": 3}[movin_dir]
+
+            def transform_point(pt):
+                x, y = pt.x, pt.y
+                if movin_dir == "-y":
+                    rx, ry = x, y
+                elif movin_dir == "x":
+                    rx, ry = -y, x
+                elif movin_dir == "+y":
+                    rx, ry = -x, -y
+                elif movin_dir == "-x":
+                    rx, ry = y, -x
+                return Point(anchor_x + rx, anchor_y + ry)
+
+            def transform_box(box):
+                corners = [box.top_left, box.top_right, box.bottom_left, box.bottom_right]
+                pts = [transform_point(pt) for pt in corners]
+                xs = [pt.x for pt in pts]
+                ys = [pt.y for pt in pts]
+                tl, br = Point(min(xs), max(ys)), Point(max(xs), min(ys))
+
+                if isinstance(box, Complex_post):
+                    new_dir = dir_order[(dir_order.index(box.direction) + rot_steps) % 4]
+                    return Complex_post(
+                        tl, br, box.height, box.z, box.id,
+                        box.ending, box.angle_top, new_dir
+                    )
+                if isinstance(box, Complex_Box):
+                    new_dir = dir_order[(dir_order.index(box.direction) + rot_steps) % 4]
+                    return Complex_Box(
+                        tl, br, box.height, box.z, box.id,
+                        box.angle_front, box.angle_back, new_dir
+                    )
+                return Box(tl, br, box.height, box.z, box.id)
+
+            stair_obj = Stair(width, stair_drop, name=stair_tag, post_width=self.post_width)
+            self.stair_final.extend(transform_box(part) for part in stair_obj.get_parts())
+
+        for block in self.stair_final:
+            self.make_block(block)
+
+        self.draw_parts(self.stair_final)
+
+
+        
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
     def build_da_ramp(self, deck_final):
         print("RAMPING IS RUNNIG")
         ramp_posts = [box for box in deck_final if "Ramp" in box.id]
@@ -3175,8 +3559,8 @@ class Main:
                 ramp_post1, ramp_post2 = ramp_post2, ramp_post1
 
             if (self.ramp_connection_side == "Front"):
-                anchor_x = ramp_post2.top_left.x
-                anchor_y = ramp_post2.top_left.y
+                anchor_x = ramp_post1.top_right.x
+                anchor_y = ramp_post1.top_right.y
             else: # back
                 anchor_x = ramp_post2.bottom_right.x
                 anchor_y = ramp_post2.bottom_right.y
@@ -3414,7 +3798,7 @@ class Main:
             self.ramp_final.extend(transform_box(part) for part in frame.get_parts())
 
 
-        self.ramp_final.extend(ramp_posts)
+        #self.ramp_final.extend(ramp_posts)
 
         for block in self.ramp_final:
             print(block)
@@ -3882,21 +4266,31 @@ Ramp={
         "Ramp_connection_offset": 15
     }
 
+Ramp={
+        "Description": ["8ft","TR","12ft","LAN","8ft"],
+        "Slope": 5,
+        "Ramp_connection_side": "Front",
+        "Ramp_connection_corner": "Front_Right",
+        "Ramp_connection_offset": 24
+    }
+
 stairs = {
     "Stair1": {
         "Stair_width": 36,
         "Stair_connection_side": "Front",
         "Stair_connection_corner": "Front_Right",
-        "Stair_connection_offset": 15
+        "Stair_connection_offset": 15,
+        "Stair_connection_drop": 32 
     },
     "Stair2": {
             "Stair_width": 36,
             "Stair_connection_side": "Back",
             "Stair_connection_corner": "Back_Left",
-            "Stair_connection_offset": 0
+            "Stair_connection_offset": 40,
+            "Stair_connection_drop": 32
         },
 }
-stairs ={} ##############################
+#stairs ={} ##############################
 """
 stairs = {
     "Stair_Front_Front_Left": {
@@ -3966,7 +4360,7 @@ deck2={"Length":"192",
       }
 deck3={"Length":"96",
       "Width": "96",
-      "height_to_door": "13",
+      "height_to_door": "30",
       "pavers_house": False,
       "No_handrail_side": ["Left"],
       "decking_orientation": "Length"
@@ -3992,7 +4386,7 @@ for side, corners in valid_corners.items():
         Main(deck_test,Ramp)
 """
 
-main=Main(deck_test,Ramp,stairs)
+main=Main(deck3,None,stairs)
 
 timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
 for obj in doc.Objects:
@@ -4007,7 +4401,35 @@ file_path = (
     rf"C:\Users\weshu\OneDrive\Desktop\IMPACT 2026"
     rf"\Deck_{timestamp}.FCStd"
 )
+import zipfile
+
+doc.recompute()
 doc.saveAs(file_path)
+
+# Build a minimal GuiDocument.xml so FreeCAD opens everything visible
+vp_entries = []
+for obj in doc.Objects:
+    vp_entries.append(
+        f'    <ViewProvider name="{obj.Name}" expanded="0">\n'
+        f'      <Properties Count="1">\n'
+        f'        <Property name="Visibility" type="App::PropertyBool">\n'
+        f'          <Bool value="true"/>\n'
+        f'        </Property>\n'
+        f'      </Properties>\n'
+        f'    </ViewProvider>'
+    )
+
+gui_xml = (
+    "<?xml version='1.0' encoding='utf-8'?>\n"
+    '<Document SchemaVersion="1">\n'
+    f'  <ViewProviderData Count="{len(vp_entries)}">\n'
+    + "\n".join(vp_entries) + "\n"
+    '  </ViewProviderData>\n'
+    '</Document>\n'
+)
+
+with zipfile.ZipFile(file_path, "a", zipfile.ZIP_DEFLATED) as zf:
+    zf.writestr("GuiDocument.xml", gui_xml)
 
 
 
